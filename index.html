@@ -61,17 +61,8 @@
         <button class="btn-scan" id="btnScanEditar" title="Usar câmera">📷</button>
       </div>
 
-      <!-- Quantidade em cada loja (permite corrigir direto) -->
-      <div class="qtd-lojas-form">
-        <label class="qtd-loja-campo">
-          <span>Qtd. Orion TH</span>
-          <input type="number" class="input-qtd-editar" data-loja="orionth" min="0" inputmode="numeric">
-        </label>
-        <label class="qtd-loja-campo">
-          <span>Qtd. Orion</span>
-          <input type="number" class="input-qtd-editar" data-loja="orion" min="0" inputmode="numeric">
-        </label>
-      </div>
+      <!-- Quantidade em cada loja (permite corrigir direto) — campos gerados pelo script -->
+      <div class="qtd-lojas-form" id="editarQtdLojas"></div>
 
       <!-- Opções geradas dinamicamente pelo script -->
       <select id="inputEditarEstoque" class="select-estoque">
@@ -250,17 +241,8 @@
       <h2>Novo Produto</h2>
       <div class="formulario">
         <input type="text" id="nomeProduto" placeholder="Nome do produto">
-        <!-- Quantidade inicial em cada loja -->
-        <div class="qtd-lojas-form">
-          <label class="qtd-loja-campo">
-            <span>Qtd. Orion TH</span>
-            <input type="number" class="input-qtd-nova" data-loja="orionth" placeholder="0" min="0" inputmode="numeric">
-          </label>
-          <label class="qtd-loja-campo">
-            <span>Qtd. Orion</span>
-            <input type="number" class="input-qtd-nova" data-loja="orion" placeholder="0" min="0" inputmode="numeric">
-          </label>
-        </div>
+        <!-- Quantidade inicial em cada loja — campos gerados pelo script -->
+        <div class="qtd-lojas-form" id="novaQtdLojas"></div>
 
         <div class="busca-wrap campo-com-cam">
           <input type="text" id="codigoBarrasProduto" placeholder="Código de barras" inputmode="numeric">
@@ -309,7 +291,7 @@
     <!-- Resumo -->
     <div class="card">
       <h2>Resumo do Estoque</h2>
-      <div class="resumo-grid">
+      <div class="resumo-grid" id="resumoGrid">
         <div class="resumo-item">
           <div class="resumo-label">Produtos</div>
           <div class="resumo-valor" id="totalProdutos">—</div>
@@ -318,14 +300,7 @@
           <div class="resumo-label">Total de itens</div>
           <div class="resumo-valor" id="totalItens">—</div>
         </div>
-        <div class="resumo-item">
-          <div class="resumo-label">Orion TH</div>
-          <div class="resumo-valor" id="totalItens_orionth">—</div>
-        </div>
-        <div class="resumo-item">
-          <div class="resumo-label">Orion</div>
-          <div class="resumo-valor" id="totalItens_orion">—</div>
-        </div>
+        <!-- Um quadro por loja (gerado pelo script) -->
       </div>
     </div>
 
@@ -335,10 +310,8 @@
 
       <div class="seletor-loja" id="seletorLoja">
         <span class="seletor-loja-label">🏬 Lista da loja:</span>
-        <div class="seletor-loja-botoes">
-          <button class="chip-loja" data-loja="orionth">Orion TH</button>
-          <button class="chip-loja" data-loja="orion">Orion</button>
-        </div>
+        <!-- Botões gerados pelo script a partir da lista de lojas -->
+        <div class="seletor-loja-botoes" id="botoesLoja"></div>
       </div>
 
       <!-- Listas abertas da loja ativa (geradas pelo script) -->

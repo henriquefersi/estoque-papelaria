@@ -2081,3 +2081,12 @@ ul { list-style: none; padding: 0; }
   background: rgba(248,113,113,0.18);
   color: var(--red);
 }
+
+
+
+/* ═══════════════════════════════════════════════════════════════
+   3+ LOJAS: campos de quantidade se ajustam ao número de lojas
+   ═══════════════════════════════════════════════════════════════ */
+.qtd-lojas-form {
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+}

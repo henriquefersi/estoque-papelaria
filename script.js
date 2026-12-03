@@ -55,10 +55,13 @@ const REPOS_COLLECTION = "config";
 // Listas de reposição: um documento por lista (várias por loja)
 const LISTAS_COLLECTION = "listasReposicao";
 
-// Lojas que compartilham o mesmo depósito, mas têm listas de reposição separadas
+// Lojas / áreas de estoque. Cada uma tem quantidade e listas de reposição próprias.
+// Para criar mais uma área, basta acrescentar uma linha aqui (o id nunca deve mudar
+// depois de criado, porque é ele que fica gravado nos produtos e nas listas).
 const LOJAS = [
   { id: "orionth", nome: "Orion TH" },
-  { id: "orion",   nome: "Orion" }
+  { id: "orion",   nome: "Orion" },
+  { id: "site",    nome: "Site" }
 ];
 const LOJA_PADRAO   = "orionth";
 const STORAGE_LOJA  = "lojaAtiva";   // guarda a loja ativa por dispositivo
@@ -2529,6 +2532,37 @@ document.getElementById("inputNovoLocal").addEventListener("keydown", (e) => {
     criarLocalPeloModal();
   }
 });
+
+// Monta na tela tudo que depende da lista de lojas:
+// botões do seletor, campos de quantidade (novo produto / editar) e o resumo
+function montarLojasNaTela() {
+  const botoes = document.getElementById("botoesLoja");
+  if (botoes) {
+    botoes.innerHTML = LOJAS.map(l =>
+      `<button class="chip-loja" data-loja="${l.id}">${escapeHtml(l.nome)}</button>`
+    ).join("");
+  }
+
+  const campos = (classe, placeholder) => LOJAS.map(l => `
+    <label class="qtd-loja-campo">
+      <span>Qtd. ${escapeHtml(l.nome)}</span>
+      <input type="number" class="${classe}" data-loja="${l.id}"${placeholder ? ' placeholder="0"' : ""} min="0" inputmode="numeric">
+    </label>`).join("");
+  const nova   = document.getElementById("novaQtdLojas");
+  const editar = document.getElementById("editarQtdLojas");
+  if (nova)   nova.innerHTML   = campos("input-qtd-nova", true);
+  if (editar) editar.innerHTML = campos("input-qtd-editar", false);
+
+  const resumo = document.getElementById("resumoGrid");
+  if (resumo) {
+    resumo.insertAdjacentHTML("beforeend", LOJAS.map(l => `
+      <div class="resumo-item">
+        <div class="resumo-label">${escapeHtml(l.nome)}</div>
+        <div class="resumo-valor" id="totalItens_${l.id}">—</div>
+      </div>`).join(""));
+  }
+}
+montarLojasNaTela();
 
 // Botões de troca de loja
 document.querySelectorAll(".chip-loja").forEach(btn => {
