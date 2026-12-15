@@ -1,0 +1,42 @@
+rules_version = '2';
+
+// Regras de segurança do Firestore do app de estoque.
+//
+// Só a conta da equipe (a mesma usada no login.html) lê e grava.
+// Checar só "está logado" NÃO basta: com o login por e-mail/senha ativo,
+// qualquer pessoa com a chave pública do app consegue criar uma conta nova
+// e entraria nos dados.
+//
+// Para publicar: firebase deploy --only firestore:rules
+// (ou copie este conteúdo em Console do Firebase > Firestore > Regras)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function ehEquipe() {
+      return request.auth != null
+        && request.auth.token.email == "equipe@papelaria.com";
+    }
+
+    match /produtos/{id} {
+      allow read, write: if ehEquipe();
+    }
+
+    match /produtosImagens/{id} {
+      allow read, write: if ehEquipe();
+    }
+
+    match /listasReposicao/{id} {
+      allow read, write: if ehEquipe();
+    }
+
+    // Locais do estoque e documentos antigos de reposição
+    match /config/{id} {
+      allow read, write: if ehEquipe();
+    }
+
+    // Qualquer outra coleção fica bloqueada
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

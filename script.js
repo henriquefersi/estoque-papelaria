@@ -10,6 +10,7 @@ import {
   setDoc,
   onSnapshot,
   deleteField,
+  increment,
   serverTimestamp,
   arrayUnion,
   arrayRemove,
@@ -106,6 +107,23 @@ function camposQuantidade(qtdLojas) {
     qtdLojas:   limpo,
     quantidade: Object.values(limpo).reduce((a, b) => a + b, 0)
   };
+}
+
+// Campos para SOMAR/SUBTRAIR uma quantidade numa loja, direto no servidor.
+// Usa increment(): se dois aparelhos mexerem ao mesmo tempo, as duas
+// alterações valem (antes, a última gravação apagava a outra).
+// Produto do formato antigo (sem qtdLojas) ainda grava tudo de uma vez,
+// pra fazer a conversão; depois disso passa a usar increment().
+function camposDeltaQtd(produto, lojaId, delta) {
+  if (produto && produto.qtdLojas && typeof produto.qtdLojas === "object") {
+    return {
+      [`qtdLojas.${lojaId}`]: increment(delta),
+      quantidade: increment(delta)
+    };
+  }
+  const novo = qtdLojasDe(produto);
+  novo[lojaId] = Math.max(0, (novo[lojaId] || 0) + delta);
+  return camposQuantidade(novo);
 }
 
 // ID do documento ANTIGO (uma lista só por loja) — usado só na migração
@@ -1024,12 +1042,14 @@ function renderizarLista(produtos) {
     }).join("");
     const ariaQtd = LOJAS.map(l => `${l.nome} ${qtdLojas[l.id] || 0}`).join(", ") + `, total ${total}`;
 
+    // Texto vindo do banco: sempre escapar antes de ir pro HTML
+    const nomeHtml   = escapeHtml(produto.nome);
     const barcodeTag = produto.codigoBarras
-      ? `<span class="barcode-tag" title="Código de barras">⬛ ${produto.codigoBarras}</span>`
+      ? `<span class="barcode-tag" title="Código de barras">⬛ ${escapeHtml(produto.codigoBarras)}</span>`
       : "";
 
     const localTag = nomeEstoque(produto.estoque)
-      ? `<span class="estoque-tag estoque-tag-${corEstoque(produto.estoque)}" title="Local no estoque">📍 ${rotuloEstoque(produto.estoque)}</span>`
+      ? `<span class="estoque-tag estoque-tag-${corEstoque(produto.estoque)}" title="Local no estoque">📍 ${escapeHtml(rotuloEstoque(produto.estoque))}</span>`
       : "";
 
     const marcado     = estado.reposicao[produto.id] !== undefined;
@@ -1041,16 +1061,16 @@ function renderizarLista(produtos) {
     li.dataset.produtoId = produto.id;
     li.innerHTML = `
       <button class="reposicao-check ${checkAtivo}" title="Adicionar à lista de reposição"
-              aria-label="Marcar ${produto.nome} para reposição">
+              aria-label="Marcar ${nomeHtml} para reposição">
         <span class="reposicao-check-icone">✓</span>
       </button>
-      <img src="${imagem}" class="img-produto"
-           alt="Foto de ${produto.nome}"
+      <img src="${escapeHtml(imagem)}" class="img-produto"
+           alt="Foto de ${nomeHtml}"
            title="Clique para ampliar"
            loading="lazy" decoding="async"
            onerror="this.src='https://placehold.co/52x52/1a1a24/8888aa?text=?'">
       <div class="produto-info">
-        <span class="nome-produto">${produto.nome}</span>
+        <span class="nome-produto">${nomeHtml}</span>
         <span class="quantidade-produto quantidade-lojas" aria-label="Quantidade: ${ariaQtd}">
           ${pilulasLojas}
           <span class="qtd-total">Total: <strong>${total}</strong></span>
@@ -1058,11 +1078,11 @@ function renderizarLista(produtos) {
         <span class="produto-tags">${barcodeTag}${localTag}</span>
       </div>
       <div class="acoes">
-        <button class="btn-acao btn-mais"      title="Adicionar 1 na ${nomeLoja(estado.lojaAtiva)}"        aria-label="Adicionar 1 unidade de ${produto.nome} na ${nomeLoja(estado.lojaAtiva)}">+</button>
-        <button class="btn-acao btn-menos"     title="Remover 1 da ${nomeLoja(estado.lojaAtiva)}"          aria-label="Remover 1 unidade de ${produto.nome} da ${nomeLoja(estado.lojaAtiva)}">−</button>
-        <button class="btn-acao btn-minus-qtd" title="Ajustar quantidade na ${nomeLoja(estado.lojaAtiva)}" aria-label="Ajustar quantidade de ${produto.nome} na ${nomeLoja(estado.lojaAtiva)}">−N</button>
-        <button class="btn-acao btn-editar"    title="Editar produto"     aria-label="Editar ${produto.nome}">✏️</button>
-        <button class="btn-acao btn-remover"   title="Excluir produto"    aria-label="Excluir ${produto.nome}">🗑</button>
+        <button class="btn-acao btn-mais"      title="Adicionar 1 na ${nomeLoja(estado.lojaAtiva)}"        aria-label="Adicionar 1 unidade de ${nomeHtml} na ${nomeLoja(estado.lojaAtiva)}">+</button>
+        <button class="btn-acao btn-menos"     title="Remover 1 da ${nomeLoja(estado.lojaAtiva)}"          aria-label="Remover 1 unidade de ${nomeHtml} da ${nomeLoja(estado.lojaAtiva)}">−</button>
+        <button class="btn-acao btn-minus-qtd" title="Ajustar quantidade na ${nomeLoja(estado.lojaAtiva)}" aria-label="Ajustar quantidade de ${nomeHtml} na ${nomeLoja(estado.lojaAtiva)}">−N</button>
+        <button class="btn-acao btn-editar"    title="Editar produto"     aria-label="Editar ${nomeHtml}">✏️</button>
+        <button class="btn-acao btn-remover"   title="Excluir produto"    aria-label="Excluir ${nomeHtml}">🗑</button>
       </div>
     `;
 
@@ -1259,7 +1279,7 @@ function renderizarFiltrosEstoque() {
 
   codigos.forEach(cod => {
     const ativo = estado.filtroEstoque === cod ? " ativo" : "";
-    html += `<button class="chip-estoque${ativo}" data-estoque="${cod}">${cod} · ${ESTOQUES[cod]}</button>`;
+    html += `<button class="chip-estoque${ativo}" data-estoque="${escapeHtml(cod)}">${escapeHtml(cod)} · ${escapeHtml(ESTOQUES[cod])}</button>`;
   });
 
   html += `<button class="chip-estoque${estado.filtroEstoque === "sem" ? " ativo" : ""}" data-estoque="sem">Sem local</button>`;
@@ -1292,7 +1312,7 @@ function renderizarSelectsEstoque() {
 
     let html = `<option value="">${placeholder}</option>`;
     codigos.forEach(cod => {
-      html += `<option value="${cod}">${cod} · ${ESTOQUES[cod]}</option>`;
+      html += `<option value="${escapeHtml(cod)}">${escapeHtml(cod)} · ${escapeHtml(ESTOQUES[cod])}</option>`;
     });
     sel.innerHTML = html;
 
@@ -1326,7 +1346,7 @@ function renderizarGerenciarLocais() {
     linha.className = "item-local";
     linha.innerHTML = `
       <span class="item-local-num estoque-tag estoque-tag-${corEstoque(cod)}">${cod}</span>
-      <input type="text" class="item-local-nome" value="${ESTOQUES[cod].replace(/"/g, "&quot;")}"
+      <input type="text" class="item-local-nome" value="${escapeHtml(ESTOQUES[cod])}"
              aria-label="Nome do local ${cod}">
       <span class="item-local-uso" title="Produtos guardados aqui">${usados}</span>
       <button class="item-local-btn item-local-salvar" title="Salvar nome">✓</button>
@@ -1465,17 +1485,15 @@ window.adicionarProduto = async function () {
 };
 
 // ── Quantidade (sempre na loja selecionada) ──────────────────────
-async function alterarQtdLoja(produto, lojaId, novaQtdLoja) {
-  const novo = qtdLojasDe(produto);
-  novo[lojaId] = Math.max(0, novaQtdLoja);
-  await updateDoc(doc(window.db, "produtos", produto.id), camposQuantidade(novo));
+async function alterarQtdLoja(produto, lojaId, delta) {
+  await updateDoc(doc(window.db, "produtos", produto.id), camposDeltaQtd(produto, lojaId, delta));
 }
 
 async function aumentar(produto) {
   const loja = estado.lojaAtiva;
   showLoading("Atualizando...");
   try {
-    await alterarQtdLoja(produto, loja, qtdNaLoja(produto, loja) + 1);
+    await alterarQtdLoja(produto, loja, +1);
     await mostrarProdutos();
   } catch (err) {
     showToast("Erro ao atualizar", "❌");
@@ -1490,7 +1508,7 @@ async function diminuir(produto) {
   if (atual <= 0) { showToast(`Quantidade na ${nomeLoja(loja)} já é zero`, "⚠️"); return; }
   showLoading("Atualizando...");
   try {
-    await alterarQtdLoja(produto, loja, atual - 1);
+    await alterarQtdLoja(produto, loja, -1);
     await mostrarProdutos();
   } catch (err) {
     showToast("Erro ao atualizar", "❌");
@@ -1535,12 +1553,8 @@ async function confirmarAjusteQtd(tipo) {
   spinner.classList.add("ativo");
   texto.textContent = isAdd ? "Adicionando..." : "Removendo...";
 
-  const novaQtd = isAdd
-    ? estado.produtoAtual.qtd + qtd
-    : estado.produtoAtual.qtd - qtd;
-
   try {
-    await alterarQtdLoja(estado.produtoAtual.produto, estado.produtoAtual.loja, novaQtd);
+    await alterarQtdLoja(estado.produtoAtual.produto, estado.produtoAtual.loja, isAdd ? qtd : -qtd);
     fecharModal("modalRemoverQtd");
     showToast(
       isAdd
@@ -1567,6 +1581,7 @@ function abrirModalEditar(produto) {
 
   // Quantidade de cada loja
   const qtdLojas = qtdLojasDe(produto);
+  estado.editarQtdOriginal = qtdLojas; // pra saber se o usuário mexeu nelas
   document.querySelectorAll(".input-qtd-editar").forEach(inp => {
     inp.value = qtdLojas[inp.dataset.loja] ?? 0;
   });
@@ -1673,9 +1688,13 @@ window.salvarEdicao = async function () {
     const dados = {
       nome: novoNome,
       codigoBarras: novoBarcode,
-      estoque: novoEstoque || "",
-      ...camposQuantidade(novasQtds)
+      estoque: novoEstoque || ""
     };
+    // Só regrava as quantidades se o usuário mudou alguma no modal.
+    // Assim, editar nome/foto não desfaz +/− feitos em outro aparelho.
+    const original = estado.editarQtdOriginal || {};
+    const mudouQtd = LOJAS.some(l => (novasQtds[l.id] || 0) !== (original[l.id] || 0));
+    if (mudouQtd) Object.assign(dados, camposQuantidade(novasQtds));
     if (foto.alterada || foto.remover) {
       dados.thumb  = foto.alterada ? foto.thumb : "";
       dados.imagem = deleteField(); // apaga a foto do formato antigo, se ainda existir
@@ -1851,7 +1870,8 @@ function renderizarModalReposicao() {
     const estoque    = qtdNaLoja(produto, estado.lojaAtiva);
     const aLevar     = estado.reposicao[produto.id];
     const imagem     = produto.thumb || produto.imagem || "https://placehold.co/40x40/1a1a24/8888aa?text=?";
-    const barcode    = produto.codigoBarras ? `⬛ ${produto.codigoBarras}` : "(sem código)";
+    const nomeHtml   = escapeHtml(produto.nome);
+    const barcode    = produto.codigoBarras ? `⬛ ${escapeHtml(produto.codigoBarras)}` : "(sem código)";
     // Estoque de cada loja (a loja da lista fica destacada)
     const qtdLojas   = qtdLojasDe(produto);
     const pilulas    = LOJAS.map(l => {
@@ -1868,7 +1888,7 @@ function renderizarModalReposicao() {
       : "";
 
     const localTag = nomeEstoque(produto.estoque)
-      ? `<span class="estoque-tag estoque-tag-${corEstoque(produto.estoque)}">📍 ${rotuloEstoque(produto.estoque)}</span>`
+      ? `<span class="estoque-tag estoque-tag-${corEstoque(produto.estoque)}">📍 ${escapeHtml(rotuloEstoque(produto.estoque))}</span>`
       : `<span class="estoque-tag estoque-tag-sem">📍 sem local</span>`;
 
     const div = document.createElement("div");
@@ -1876,16 +1896,16 @@ function renderizarModalReposicao() {
     div.innerHTML = `
       <div class="item-reposicao-topo">
         <span class="item-reposicao-num">${index + 1}.</span>
-        <img src="${imagem}" class="item-reposicao-img"
+        <img src="${escapeHtml(imagem)}" class="item-reposicao-img"
              onerror="this.src='https://placehold.co/40x40/1a1a24/8888aa?text=?'"
-             alt="${produto.nome}">
+             alt="${nomeHtml}">
         <div class="item-reposicao-info">
-          <div class="item-reposicao-nome">${produto.nome}</div>
+          <div class="item-reposicao-nome">${nomeHtml}</div>
           <div class="item-reposicao-codigo">${barcode}</div>
           <div class="item-reposicao-local">${localTag}</div>
         </div>
         <button class="item-reposicao-remover" title="Remover da lista"
-                aria-label="Remover ${produto.nome} da lista">✕</button>
+                aria-label="Remover ${nomeHtml} da lista">✕</button>
       </div>
       <div class="item-reposicao-controles">
         <div class="item-reposicao-estoque">
@@ -1987,21 +2007,21 @@ function imprimirLista() {
   itens.forEach((produto, index) => {
     const estoque = qtdNaLoja(produto, estado.lojaAtiva);
     const aLevar  = estado.reposicao[produto.id];
-    const barcode = produto.codigoBarras || "—";
-    const local   = rotuloEstoque(produto.estoque) || "—";
+    const barcode = escapeHtml(produto.codigoBarras || "—");
+    const local   = escapeHtml(rotuloEstoque(produto.estoque) || "—");
 
     // A miniatura é base64 guardada no próprio produto, então imprime mesmo offline.
     // Sem foto, mostra um quadradinho vazio para a coluna não desalinhar.
     const fotoImpressao = produto.thumb || produto.imagem;
     const celulaFoto = fotoImpressao
-      ? `<img src="${fotoImpressao}" class="img-impressao" alt="">`
+      ? `<img src="${escapeHtml(fotoImpressao)}" class="img-impressao" alt="">`
       : `<span class="img-impressao-vazia">—</span>`;
 
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td>${index + 1}</td>
       <td>${celulaFoto}</td>
-      <td>${produto.nome}</td>
+      <td>${escapeHtml(produto.nome)}</td>
       <td>${local}</td>
       <td>${barcode}</td>
       <td class="td-estoque-lojas">${LOJAS.map(l => `${l.nome}: <strong>${qtdNaLoja(produto, l.id)}</strong>`).join("<br>")}</td>
@@ -2107,9 +2127,10 @@ async function finalizarReposicao() {
     // Desconta da quantidade da loja desta lista
     const lojaLista = estado.lojaAtiva;
     itens.forEach(({ id, qtdLevar, produto }) => {
-      const novo = qtdLojasDe(produto);
-      novo[lojaLista] = Math.max(0, (novo[lojaLista] || 0) - qtdLevar);
-      batch.update(doc(window.db, "produtos", id), camposQuantidade(novo));
+      // Nunca desconta mais do que tem na loja (o que aparece na tela)
+      const desconto = Math.min(qtdLevar, qtdNaLoja(produto, lojaLista));
+      if (desconto <= 0) return;
+      batch.update(doc(window.db, "produtos", id), camposDeltaQtd(produto, lojaLista, -desconto));
     });
     // Apaga a lista no mesmo batch (atomicidade total).
     // O listener percebe que ela sumiu e passa para a próxima lista aberta.
