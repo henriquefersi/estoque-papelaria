@@ -20,120 +20,42 @@ import {
   orderBy,
   limit
 } from "https://www.gstatic.com/firebasejs/12.10.0/firebase-firestore.js";
+import {
+  normalizarBusca, pontuarBusca
+} from "./js/busca.js";
+import {
+  IMG_SEM_FOTO, ONERROR_SEM_FOTO, IMAGENS_COLLECTION, REPOS_COLLECTION, LISTAS_COLLECTION, MOV_COLLECTION, STORAGE_APARELHO, HISTORICO_LIMITE, LOJAS, LOJA_PADRAO, STORAGE_LOJA, STORAGE_LISTA
+} from "./js/config.js";
+import {
+  qtdLojasDe, qtdNaLoja, qtdTotal, outrasLojasComEstoque, camposQuantidade, camposDeltaQtd, nomeLoja, limiteBaixo
+} from "./js/estoque.js";
+import {
+  comprimirImagem
+} from "./js/imagens.js";
+import {
+  iniciarScannerGenerico, pararScannerGenerico
+} from "./js/scanner.js";
+import {
+  showLoading, hideLoading, showToast, abrirModal, fecharModal, formatarDataCurta, escapeHtml, formatarDataHora, debounce
+} from "./js/util.js";
 
-// ZXing: fallback de leitura de código de barras para navegadores
-// que não têm a API nativa BarcodeDetector (ex.: Safari no iPhone).
-// Importado sob demanda (só quando o scanner é aberto num navegador sem
-// BarcodeDetector) pra não pesar no carregamento inicial da página.
-let _BrowserMultiFormatReader = null;
-async function carregarZXing() {
-  if (!_BrowserMultiFormatReader) {
-    const mod = await import("https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm");
-    _BrowserMultiFormatReader = mod.BrowserMultiFormatReader;
-  }
-  return _BrowserMultiFormatReader;
-}
 
-// ── Constantes ───────────────────────────────────────────────────
-const LIMITE_ESTOQUE_BAIXO = 2;
-const QUALIDADE_IMAGEM     = 0.7;
-const TAMANHO_MAX_IMAGEM   = 400;
 
-// Miniatura guardada dentro do documento do produto: é ela que aparece
-// na lista (quadradinho de 52px). Pequena de propósito — o objetivo é que
-// carregar a lista inteira seja leve.
-const TAMANHO_MAX_THUMB    = 96;
-const QUALIDADE_THUMB      = 0.55;
 
-// Coleção separada com as fotos em tamanho grande, uma por produto.
-// Só é lida quando alguém clica pra ampliar a foto.
-const IMAGENS_COLLECTION   = "produtosImagens";
 
-const SCANNER_INTERVALO_MS = 500;
-const BARCODE_FORMATS      = ["ean_13","ean_8","code_128","code_39","qr_code","upc_a","upc_e"];
 
-// Coleção de configurações gerais (locais de estoque, etc.)
-const REPOS_COLLECTION = "config";
 
-// Listas de reposição: um documento por lista (várias por loja)
-const LISTAS_COLLECTION = "listasReposicao";
 
-// Histórico: cada mudança de quantidade grava um registro aqui.
-// Os registros nunca são alterados nem apagados (as regras do Firestore
-// só permitem criar), então servem de prova do que aconteceu.
-const MOV_COLLECTION    = "movimentacoes";
-const STORAGE_APARELHO  = "nomeAparelho";
-const HISTORICO_LIMITE  = 50;
 
-// Lojas / áreas de estoque. Cada uma tem quantidade e listas de reposição próprias.
-// Para criar mais uma área, basta acrescentar uma linha aqui (o id nunca deve mudar
-// depois de criado, porque é ele que fica gravado nos produtos e nas listas).
-const LOJAS = [
-  { id: "orionth", nome: "Orion TH" },
-  { id: "orion",   nome: "Orion" },
-  { id: "site",    nome: "Site" }
-];
-const LOJA_PADRAO   = "orionth";
-const STORAGE_LOJA  = "lojaAtiva";   // guarda a loja ativa por dispositivo
-const STORAGE_LISTA = "listaAtiva_"; // + id da loja: lista ativa por dispositivo
 
-// Produtos cadastrados antes da divisão por loja têm só "quantidade":
-// ela é contada inteira nesta loja até o produto ser alterado pela 1ª vez.
-const LOJA_MIGRACAO_QTD = "orionth";
 
-// Quantidade de cada loja de um produto: { orionth: 4, orion: 5 }
-function qtdLojasDe(produto) {
-  const r = {};
-  LOJAS.forEach(l => { r[l.id] = 0; });
-  const q = produto && produto.qtdLojas;
-  if (q && typeof q === "object") {
-    LOJAS.forEach(l => { r[l.id] = Math.max(0, Number(q[l.id]) || 0); });
-  } else {
-    r[LOJA_MIGRACAO_QTD] = Math.max(0, Number(produto && produto.quantidade) || 0);
-  }
-  return r;
-}
 
-function qtdNaLoja(produto, lojaId) {
-  return qtdLojasDe(produto)[lojaId] || 0;
-}
 
-function qtdTotal(produto) {
-  return Object.values(qtdLojasDe(produto)).reduce((a, b) => a + b, 0);
-}
 
-// Lojas (diferentes da informada) que têm o produto: ["Orion"]
-function outrasLojasComEstoque(produto, lojaId) {
-  const q = qtdLojasDe(produto);
-  return LOJAS.filter(l => l.id !== lojaId && q[l.id] > 0).map(l => l.nome);
-}
 
-// Campos a gravar no produto. "quantidade" continua guardando o TOTAL.
-function camposQuantidade(qtdLojas) {
-  const limpo = {};
-  LOJAS.forEach(l => { limpo[l.id] = Math.max(0, Number(qtdLojas[l.id]) || 0); });
-  return {
-    qtdLojas:   limpo,
-    quantidade: Object.values(limpo).reduce((a, b) => a + b, 0)
-  };
-}
 
-// Campos para SOMAR/SUBTRAIR uma quantidade numa loja, direto no servidor.
-// Usa increment(): se dois aparelhos mexerem ao mesmo tempo, as duas
-// alterações valem (antes, a última gravação apagava a outra).
-// Produto do formato antigo (sem qtdLojas) ainda grava tudo de uma vez,
-// pra fazer a conversão; depois disso passa a usar increment().
-function camposDeltaQtd(produto, lojaId, delta) {
-  if (produto && produto.qtdLojas && typeof produto.qtdLojas === "object") {
-    return {
-      [`qtdLojas.${lojaId}`]: increment(delta),
-      quantidade: increment(delta)
-    };
-  }
-  const novo = qtdLojasDe(produto);
-  novo[lojaId] = Math.max(0, (novo[lojaId] || 0) + delta);
-  return camposQuantidade(novo);
-}
+
+
 
 // ── Histórico de movimentações ───────────────────────────────────
 // Nome deste aparelho (aparece no histórico). Dá pra trocar na tela do
@@ -187,11 +109,6 @@ function docReposicaoLegadoId(lojaId) {
   return `listaReposicao_${lojaId}`;
 }
 
-// Nome de exibição da loja
-function nomeLoja(lojaId) {
-  const l = LOJAS.find(x => x.id === lojaId);
-  return l ? l.nome : lojaId;
-}
 
 // ── Locais de estoque (gerenciáveis pelo app, salvos no Firestore) ──
 // Documento: config/locaisEstoque = { locais: { "1": "Sheila", ... }, atualizadoEm: ts }
@@ -307,32 +224,11 @@ function carregarLojaAtiva() {
 
 // ── Elementos do DOM ─────────────────────────────────────────────
 const lista   = document.getElementById("listaProdutos");
-const overlay = document.getElementById("loadingOverlay");
-const toast   = document.getElementById("toast");
 
-// ── UI Utilities ─────────────────────────────────────────────────
-function showLoading(msg = "Carregando...") {
-  document.getElementById("loadingMsg").textContent = msg;
-  overlay.classList.add("ativo");
-}
 
-function hideLoading() {
-  overlay.classList.remove("ativo");
-}
 
-function showToast(msg, emoji = "✅") {
-  toast.textContent = `${emoji} ${msg}`;
-  toast.classList.add("show");
-  setTimeout(() => toast.classList.remove("show"), 2800);
-}
 
-function abrirModal(id) {
-  document.getElementById(id).classList.add("ativo");
-}
 
-function fecharModal(id) {
-  document.getElementById(id).classList.remove("ativo");
-}
 
 // ── Listas de Reposição: sincronização com Firestore ────────────
 // Cada lista é um documento em listasReposicao/<id>:
@@ -375,19 +271,7 @@ function aplicarListaAtivaNoEstado() {
   estado.ordemReposicao = l && Array.isArray(l.ordem) ? [...l.ordem] : [];
 }
 
-// "03/10 14:30"
-function formatarDataCurta(d = new Date()) {
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"
-  }).replace(",", "");
-}
 
-// Escapa texto digitado pelo usuário antes de colocar no HTML
-function escapeHtml(txt) {
-  return String(txt ?? "")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-}
 
 // Inicia (ou reinicia) o listener em tempo real das listas da loja ativa.
 function iniciarListenerReposicao(forcar = false) {
@@ -623,10 +507,15 @@ async function renomearListaAtiva() {
 // Migração única: as versões antigas tinham UMA lista por loja em
 // config/listaReposicao_<loja>. Se houver algo lá, vira a "Lista 1" da loja.
 // O id fixo (antiga_<loja>) evita duplicar se dois aparelhos rodarem juntos.
+// Roda uma vez por aparelho: depois de dar certo, fica marcado no aparelho
+// e não faz mais as 3 leituras a cada abertura do app.
+const STORAGE_MIGRACAO_LISTAS = "migracaoListasOk";
 async function migrarListasAntigas() {
   if (estado.migracaoListasFeita) return;
   estado.migracaoListasFeita = true;
+  try { if (localStorage.getItem(STORAGE_MIGRACAO_LISTAS)) return; } catch {}
 
+  let tudoCerto = true;
   for (const loja of LOJAS) {
     try {
       const refAntiga = doc(window.db, REPOS_COLLECTION, docReposicaoLegadoId(loja.id));
@@ -654,9 +543,11 @@ async function migrarListasAntigas() {
         await deleteDoc(refAntiga);
       }
     } catch (err) {
+      tudoCerto = false;
       console.error(`Erro ao migrar a lista antiga da loja ${loja.id}:`, err);
     }
   }
+  if (tudoCerto) { try { localStorage.setItem(STORAGE_MIGRACAO_LISTAS, "1"); } catch {} }
 }
 
 // ── Locais de estoque: sincronização com Firestore ───────────────
@@ -941,54 +832,7 @@ const uploadArea = document.getElementById("uploadArea");
 const fileInput  = document.getElementById("fileInput");
 const preview    = document.getElementById("uploadPreview");
 
-// Gera duas versões da foto a partir do arquivo escolhido:
-//  - thumb: miniatura leve, guardada no documento do produto (usada na lista)
-//  - full:  versão maior, guardada na coleção separada (usada ao ampliar)
-function comprimirImagem(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = reject;
-    reader.onload = (ev) => {
-      const img = new Image();
-      img.onerror = reject;
-      img.onload = () => {
-        const desenhar = (tamanhoMax, qualidade) => {
-          const scale  = Math.min(1, tamanhoMax / img.width);
-          const canvas = document.createElement("canvas");
-          canvas.width  = Math.round(img.width  * scale);
-          canvas.height = Math.round(img.height * scale);
-          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-          return canvas.toDataURL("image/jpeg", qualidade);
-        };
 
-        resolve({
-          full:  desenhar(TAMANHO_MAX_IMAGEM, QUALIDADE_IMAGEM),
-          thumb: desenhar(TAMANHO_MAX_THUMB,  QUALIDADE_THUMB)
-        });
-      };
-      img.src = ev.target.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-// Gera só a miniatura a partir de uma imagem que já está em base64.
-// Usada pela migração dos produtos antigos.
-function gerarThumbDeBase64(base64) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onerror = reject;
-    img.onload = () => {
-      const scale  = Math.min(1, TAMANHO_MAX_THUMB / img.width);
-      const canvas = document.createElement("canvas");
-      canvas.width  = Math.round(img.width  * scale);
-      canvas.height = Math.round(img.height * scale);
-      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL("image/jpeg", QUALIDADE_THUMB));
-    };
-    img.src = base64;
-  });
-}
 
 fileInput.addEventListener("change", async (e) => {
   const file = e.target.files[0];
@@ -1129,7 +973,9 @@ function aplicarMudancasProdutos(mudancas) {
         const mesmaBusca = antigo
           && antigo.nome === novo.nome
           && (antigo.codigoBarras || "") === (novo.codigoBarras || "")
-          && String(antigo.estoque || "") === String(novo.estoque || "");
+          && String(antigo.estoque || "") === String(novo.estoque || "")
+          // no filtro "estoque baixo", mudar a quantidade pode tirar/pôr o produto da lista
+          && estado.filtroEstoque !== "baixo";
         if (!mesmaBusca) redesenharTudo = true;
         else trocar.push(novo);
       }
@@ -1201,11 +1047,11 @@ function criarItemProduto(produto) {
     // Quantidade da loja selecionada: é nela que os botões +/− mexem
     const quantidade   = qtdLojas[estado.lojaAtiva] || 0;
     // Usa a miniatura; se o produto ainda não foi migrado, cai na foto antiga.
-    const imagem       = produto.thumb || produto.imagem || "https://placehold.co/52x52/1a1a24/8888aa?text=?";
+    const imagem       = produto.thumb || produto.imagem || IMG_SEM_FOTO;
     // Uma "pílula" por loja (a selecionada fica destacada) + o total
     const pilulasLojas = LOJAS.map(l => {
       const q      = qtdLojas[l.id] || 0;
-      const baixo  = q <= LIMITE_ESTOQUE_BAIXO;
+      const baixo  = q <= limiteBaixo(produto);
       const classes = ["qtd-loja"];
       if (l.id === estado.lojaAtiva) classes.push("qtd-loja-ativa");
       if (baixo) classes.push("estoque-baixo");
@@ -1243,7 +1089,7 @@ function criarItemProduto(produto) {
            alt="Foto de ${nomeHtml}"
            title="Clique para ampliar"
            loading="lazy" decoding="async"
-           onerror="this.src='https://placehold.co/52x52/1a1a24/8888aa?text=?'">
+           onerror="${ONERROR_SEM_FOTO}">
       <div class="produto-info">
         <span class="nome-produto">${nomeHtml}</span>
         <span class="quantidade-produto quantidade-lojas" aria-label="Quantidade: ${ariaQtd}">
@@ -1290,66 +1136,9 @@ function criarItemProduto(produto) {
 
 window.mostrarProdutos = mostrarProdutos;
 
-// ── Busca tolerante ──────────────────────────────────────────────
-// Ignora acentos, maiúsculas e pontuação: "Lápis Nº 2" → "lapis no 2"
-function normalizarBusca(txt) {
-  return String(txt || "")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
 
-// Distância de edição limitada (para tolerar 1 letra errada/trocada)
-function distanciaAte1(a, b) {
-  if (a === b) return 0;
-  if (Math.abs(a.length - b.length) > 1) return 2;
-  let i = 0;
-  while (i < a.length && i < b.length && a[i] === b[i]) i++;
-  const restoA = a.slice(i), restoB = b.slice(i);
-  // troca de 1 letra, letra a mais, letra a menos, ou duas letras invertidas
-  if (restoA.slice(1) === restoB.slice(1)) return 1;
-  if (restoA.slice(1) === restoB || restoA === restoB.slice(1)) return 1;
-  if (restoA.length >= 2 && restoA[0] === restoB[1] && restoA[1] === restoB[0]
-      && restoA.slice(2) === restoB.slice(2)) return 1;
-  return 2;
-}
 
-// Texto normalizado de cada produto (calculado uma vez por carregamento)
-const cacheBusca = new WeakMap();
-function textoBuscaProduto(p) {
-  let c = cacheBusca.get(p);
-  if (!c) {
-    const nome = normalizarBusca(p.nome);
-    c = { nome, palavras: nome.split(" ").filter(Boolean) };
-    cacheBusca.set(p, c);
-  }
-  return c;
-}
 
-// 2 = todas as palavras batem exatamente | 1 = bate com errinho | 0 = não bate
-function pontuarBusca(p, palavrasBusca) {
-  const { nome, palavras } = textoBuscaProduto(p);
-  const codigo = String(p.codigoBarras || "");
-  let exato = true;
-
-  for (const w of palavrasBusca) {
-    if (nome.includes(w)) continue;
-    if (/^\d+$/.test(w) && codigo.includes(w)) continue;
-    // plural: "canetas" acha "caneta"
-    if (w.length > 3 && w.endsWith("s") && nome.includes(w.slice(0, -1))) continue;
-    // 1 letra errada (só em palavras de 4+ letras, pra não achar coisa demais)
-    if (w.length >= 4 && palavras.some(pal =>
-          distanciaAte1(w, pal) <= 1 ||
-          (pal.length > w.length && distanciaAte1(w, pal.slice(0, w.length)) <= 1))) {
-      exato = false;
-      continue;
-    }
-    return 0;
-  }
-  return exato ? 2 : 1;
-}
 
 // Aplica os dois filtros (busca + local de estoque) sobre a lista completa.
 // Com busca: os que batem exatamente vêm primeiro, os com errinho depois.
@@ -1363,6 +1152,11 @@ function produtosFiltrados() {
     // Filtro por local de estoque
     if (filtro === "sem") {
       if (nomeEstoque(p.estoque)) return false;
+    } else if (filtro === "baixo") {
+      // Acabando na loja selecionada: ainda tem, mas está no limite ou abaixo.
+      // (Zerados ficam de fora — senão uma loja quase vazia mostraria tudo.)
+      const q = qtdNaLoja(p, estado.lojaAtiva);
+      if (q <= 0 || q > limiteBaixo(p)) return false;
     } else if (filtro) {
       if (String(p.estoque || "") !== filtro) return false;
     }
@@ -1433,7 +1227,7 @@ function renderizarFiltrosEstoque() {
   const codigos = codigosEstoqueOrdenados();
 
   // Se o filtro ativo apontava para um local que não existe mais, volta pra "Todos"
-  if (estado.filtroEstoque && estado.filtroEstoque !== "sem"
+  if (estado.filtroEstoque && estado.filtroEstoque !== "sem" && estado.filtroEstoque !== "baixo"
       && !codigos.includes(estado.filtroEstoque)) {
     estado.filtroEstoque = "";
   }
@@ -1446,6 +1240,7 @@ function renderizarFiltrosEstoque() {
   });
 
   html += `<button class="chip-estoque${estado.filtroEstoque === "sem" ? " ativo" : ""}" data-estoque="sem">Sem local</button>`;
+  html += `<button class="chip-estoque chip-baixo${estado.filtroEstoque === "baixo" ? " ativo" : ""}" data-estoque="baixo" title="Ainda tem na loja selecionada, mas está acabando (zerados ficam de fora)">⚠️ Acabando</button>`;
   html += `<button class="chip-estoque chip-gerenciar" id="btnGerenciarLocais" title="Adicionar ou editar locais">⚙️ Locais</button>`;
 
   cont.innerHTML = html;
@@ -1689,6 +1484,13 @@ function abrirModalRemoverQtd(produto) {
   document.getElementById("modalRemoverAtual").textContent = qtd;
   atualizarBotoesLoja(); // atualiza o nome da loja no texto do modal
   document.getElementById("inputRemoverQtd").value = "";
+
+  // Lojas de destino da transferência (todas menos a atual), com o estoque de cada uma
+  const qtds = qtdLojasDe(produto);
+  document.getElementById("selectTransferirPara").innerHTML = LOJAS
+    .filter(l => l.id !== loja)
+    .map(l => `<option value="${escapeHtml(l.id)}">Para ${escapeHtml(l.nome)} (tem ${qtds[l.id] || 0})</option>`)
+    .join("");
   abrirModal("modalRemoverQtd");
 }
 
@@ -1736,12 +1538,71 @@ async function confirmarAjusteQtd(tipo) {
   }
 }
 
+// ── Transferir entre lojas ───────────────────────────────────────
+// Tira N da loja atual e põe na loja escolhida, numa gravação só:
+// ou as duas lojas mudam, ou nenhuma. O total do produto não muda.
+async function transferirEntreLojas() {
+  const qtd    = parseInt(document.getElementById("inputRemoverQtd").value, 10);
+  const de     = estado.produtoAtual.loja;
+  const para   = document.getElementById("selectTransferirPara").value;
+  const prod   = estado.produtoAtual.produto;
+
+  if (isNaN(qtd) || qtd < 1) { showToast("Digite a quantidade a transferir", "⚠️"); return; }
+  if (!para || para === de)   { showToast("Escolha a loja de destino", "⚠️"); return; }
+  if (qtd > estado.produtoAtual.qtd) {
+    showToast(`A ${nomeLoja(de)} só tem ${estado.produtoAtual.qtd}`, "⚠️");
+    return;
+  }
+
+  const btn     = document.getElementById("btnTransferir");
+  const spinner = document.getElementById("spinnerTransferir");
+  const texto   = document.getElementById("textoTransferir");
+  btn.disabled = true;
+  spinner.classList.add("ativo");
+  texto.textContent = "Transferindo...";
+
+  try {
+    const batch = writeBatch(window.db);
+    let campos;
+    if (prod.qtdLojas && typeof prod.qtdLojas === "object") {
+      campos = {
+        [`qtdLojas.${de}`]:   increment(-qtd),
+        [`qtdLojas.${para}`]: increment(qtd)
+      };
+    } else {
+      // Produto do formato antigo: grava tudo de uma vez (e já converte)
+      const novo = qtdLojasDe(prod);
+      novo[de]   = Math.max(0, (novo[de] || 0) - qtd);
+      novo[para] = (novo[para] || 0) + qtd;
+      campos = camposQuantidade(novo);
+    }
+    batch.update(doc(window.db, "produtos", prod.id), campos);
+    registrarMovimento(batch, "transferencia", [
+      { produtoId: prod.id, nome: prod.nome, loja: de,   delta: -qtd },
+      { produtoId: prod.id, nome: prod.nome, loja: para, delta:  qtd }
+    ], { de, para });
+    await batch.commit();
+
+    fecharModal("modalRemoverQtd");
+    showToast(`${qtd} de "${prod.nome}": ${nomeLoja(de)} → ${nomeLoja(para)}`, "🔁");
+  } catch (err) {
+    showToast("Erro ao transferir", "❌");
+    console.error(err);
+  } finally {
+    btn.disabled = false;
+    spinner.classList.remove("ativo");
+    texto.textContent = "Transferir";
+  }
+}
+
 // ── Editar produto ────────────────────────────────────────────────
 function abrirModalEditar(produto) {
   estado.editarId = produto.id;
   document.getElementById("inputEditarNome").value    = produto.nome;
   document.getElementById("inputEditarBarcode").value = produto.codigoBarras || "";
   document.getElementById("inputEditarEstoque").value = produto.estoque || "";
+  document.getElementById("inputAlertaMinimo").value  =
+    Number.isFinite(produto.alertaMinimo) ? produto.alertaMinimo : "";
 
   // Quantidade de cada loja
   const qtdLojas = qtdLojasDe(produto);
@@ -1835,6 +1696,13 @@ window.salvarEdicao = async function () {
   });
   if (qtdInvalida) { showToast("Quantidade inválida", "⚠️"); return; }
 
+  const alertaTxt = document.getElementById("inputAlertaMinimo").value.trim();
+  const alerta    = alertaTxt === "" ? null : parseInt(alertaTxt, 10);
+  if (alerta !== null && (isNaN(alerta) || alerta < 0 || alerta > 999)) {
+    showToast("Aviso de estoque baixo: use um número de 0 a 999", "⚠️");
+    return;
+  }
+
   const btn     = document.querySelector("#modalEditar .btn-modal-confirm");
   const spinner = document.getElementById("spinnerEditar");
   const texto   = document.getElementById("textoSalvar");
@@ -1852,7 +1720,9 @@ window.salvarEdicao = async function () {
     const dados = {
       nome: novoNome,
       codigoBarras: novoBarcode,
-      estoque: novoEstoque || ""
+      estoque: novoEstoque || "",
+      // vazio = usa o padrão do app
+      alertaMinimo: alerta === null ? deleteField() : alerta
     };
     // Só regrava as quantidades se o usuário mudou alguma no modal.
     // Assim, editar nome/foto não desfaz +/− feitos em outro aparelho.
@@ -1917,7 +1787,7 @@ document.getElementById("inputEditarBarcode").addEventListener("keydown", (e) =>
 // Mostra a miniatura na hora (resposta instantânea) e, em paralelo, busca a
 // foto em tamanho grande na coleção separada, trocando quando ela chegar.
 async function abrirModalFoto(produtoId, thumbSrc) {
-  if (!thumbSrc || thumbSrc.includes("placehold.co")) return;
+  if (!thumbSrc || thumbSrc === IMG_SEM_FOTO) return;
 
   const img = document.getElementById("modalFotoImg");
   img.src = thumbSrc;          // aparece imediatamente, mesmo que borrada
@@ -2043,7 +1913,7 @@ function renderizarModalReposicao() {
   itens.forEach((produto, index) => {
     const estoque    = qtdNaLoja(produto, estado.lojaAtiva);
     const aLevar     = estado.reposicao[produto.id];
-    const imagem     = produto.thumb || produto.imagem || "https://placehold.co/40x40/1a1a24/8888aa?text=?";
+    const imagem     = produto.thumb || produto.imagem || IMG_SEM_FOTO;
     const nomeHtml   = escapeHtml(produto.nome);
     const barcode    = produto.codigoBarras ? `⬛ ${escapeHtml(produto.codigoBarras)}` : "(sem código)";
     // Estoque de cada loja (a loja da lista fica destacada)
@@ -2052,7 +1922,7 @@ function renderizarModalReposicao() {
       const q = qtdLojas[l.id] || 0;
       const classes = ["qtd-loja-lista"];
       if (l.id === estado.lojaAtiva) classes.push("qtd-loja-ativa");
-      if (q <= LIMITE_ESTOQUE_BAIXO) classes.push("estoque-baixo");
+      if (q <= limiteBaixo(produto)) classes.push("estoque-baixo");
       return `<span class="${classes.join(" ")}">${l.nome}: <strong>${q <= 0 ? "0" : q}</strong></span>`;
     }).join("");
     // Loja da lista sem estoque, mas a outra tem: avisa onde buscar
@@ -2071,7 +1941,7 @@ function renderizarModalReposicao() {
       <div class="item-reposicao-topo">
         <span class="item-reposicao-num">${index + 1}.</span>
         <img src="${escapeHtml(imagem)}" class="item-reposicao-img"
-             onerror="this.src='https://placehold.co/40x40/1a1a24/8888aa?text=?'"
+             onerror="${ONERROR_SEM_FOTO}"
              alt="${nomeHtml}">
         <div class="item-reposicao-info">
           <div class="item-reposicao-nome">${nomeHtml}</div>
@@ -2358,186 +2228,12 @@ async function excluirListaAtiva() {
 // (Chrome Android/Mac) e cai pra ZXing nos outros casos (iPhone, Windows,
 // Firefox e Androids sem o leitor nativo).
 
-// ZXing: DecodeHintType.POSSIBLE_FORMATS = 2, TRY_HARDER = 3
-// (o pacote @zxing/browser não exporta os nomes, só os números)
-const ZXING_HINT_FORMATOS = 2;
-const ZXING_HINT_CAPRICHAR = 3;
 
-// Formatos que o leitor nativo deste aparelho realmente suporta.
-// Alguns Androids têm BarcodeDetector mas não leem nada (lista vazia).
-let _formatosNativos = null;
-async function formatosNativosSuportados() {
-  if (_formatosNativos) return _formatosNativos;
-  if (!("BarcodeDetector" in window)) return (_formatosNativos = []);
-  try {
-    const suportados = await BarcodeDetector.getSupportedFormats();
-    _formatosNativos = BARCODE_FORMATS.filter(f => suportados.includes(f));
-  } catch {
-    _formatosNativos = [];
-  }
-  return _formatosNativos;
-}
 
-// Mensagem clara pra cada motivo de a câmera não abrir
-function mensagemErroCamera(err) {
-  const nome = err && err.name;
-  if (nome === "NotAllowedError" || nome === "SecurityError")
-    return "Câmera bloqueada — libere a permissão da câmera nas configurações do navegador";
-  if (nome === "NotReadableError" || nome === "TrackStartError" || nome === "AbortError")
-    return "A câmera está sendo usada por outro app — feche-o e tente de novo";
-  if (nome === "NotFoundError" || nome === "OverconstrainedError")
-    return "Nenhuma câmera encontrada neste aparelho";
-  return `Não foi possível abrir a câmera (${nome || "erro"})`;
-}
 
-async function abrirCamera() {
-  try {
-    return await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false
-    });
-  } catch (err) {
-    // Algumas câmeras recusam a resolução pedida: tenta de novo sem exigências
-    if (err && (err.name === "OverconstrainedError" || err.name === "NotFoundError")) {
-      return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-    }
-    throw err;
-  }
-}
 
-// Todos os scanners da tela, pra garantir que só um usa a câmera por vez
-function todosScanners() {
-  return [
-    [estado.scannerBusca,  "scannerAreaBusca",  "btnBuscaCam"],
-    [estado.scannerEditar, "scannerAreaEditar", "btnScanEditar"],
-    [estado.scannerAdd,    "scannerAreaAdd",    "btnScanAdd"]
-  ];
-}
 
-async function iniciarScannerGenerico(scannerState, config) {
-  const { areaId, videoId, btnId, onDetect } = config;
-  const area  = document.getElementById(areaId);
-  const video = document.getElementById(videoId);
-  const btn   = document.getElementById(btnId);
 
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    showToast("Este navegador não libera a câmera — use o Chrome ou o Safari atualizados", "❌");
-    return;
-  }
-
-  // Fecha qualquer outro scanner aberto (duas câmeras ao mesmo tempo
-  // falham em vários celulares)
-  for (const [st, a, b] of todosScanners()) {
-    if (st !== scannerState && (st.ativo || st.stream)) pararScannerGenerico(st, a, b);
-  }
-
-  // Cada abertura ganha um número: se o usuário fechar enquanto a câmera
-  // ou o ZXing ainda estão carregando, a abertura antiga não continua.
-  const sessao = (scannerState.sessao || 0) + 1;
-  scannerState.sessao = sessao;
-  const cancelada = () => scannerState.sessao !== sessao;
-
-  btn.classList.add("ativo");
-  scannerState.ativo = true;
-
-  let stream;
-  try {
-    stream = await abrirCamera();
-  } catch (err) {
-    console.error("Erro ao abrir a câmera:", err);
-    if (!cancelada()) {
-      pararScannerGenerico(scannerState, areaId, btnId);
-      showToast(mensagemErroCamera(err), "❌");
-    }
-    return;
-  }
-  if (cancelada()) { stream.getTracks().forEach(t => t.stop()); return; }
-
-  scannerState.stream = stream;
-  area.style.display = "block";
-
-  // Uma detecção por abertura: depois de ler, fecha a câmera
-  scannerState.detectado = false;
-  const callback = (codigo) => {
-    if (cancelada() || scannerState.detectado) return;
-    scannerState.detectado = true;
-    pararScannerGenerico(scannerState, areaId, btnId);
-    if (navigator.vibrate) { try { navigator.vibrate(80); } catch {} }
-    onDetect(String(codigo).trim());
-  };
-
-  try {
-    const formatos = await formatosNativosSuportados();
-    if (cancelada()) return;
-
-    if (formatos.length > 0) {
-      // ── Caminho rápido: API nativa
-      video.srcObject = stream;
-      video.setAttribute("playsinline", "true"); // garante inline no iOS
-      video.muted = true;
-      try { await video.play(); } catch (_) {}
-      const detector = new BarcodeDetector({ formats: formatos });
-      scannerState.interval = setInterval(async () => {
-        if (video.readyState < video.HAVE_CURRENT_DATA) return;
-        try {
-          const barcodes = await detector.detect(video);
-          if (barcodes.length > 0) callback(barcodes[0].rawValue);
-        } catch (_) {}
-      }, SCANNER_INTERVALO_MS);
-    } else {
-      // ── ZXing — carregado sob demanda
-      const ReaderClass = await carregarZXing();
-      if (cancelada()) return;
-      const dicas = new Map([[ZXING_HINT_CAPRICHAR, true]]);
-      const reader = new ReaderClass(dicas, { delayBetweenScanAttempts: 150 });
-      const controles = await reader.decodeFromStream(stream, video, (result) => {
-        if (result) callback(result.getText());
-        // erros de "não encontrou nada nesse frame" são normais — ignoramos
-      });
-      // Guarda os controles pra conseguir parar a leitura de verdade
-      if (cancelada() || scannerState.detectado) { try { controles.stop(); } catch (_) {} return; }
-      scannerState.zxingControls = controles;
-    }
-
-    const hint = area.querySelector(".scan-hint");
-    if (hint) hint.textContent = "Aponte a câmera para o código de barras";
-  } catch (err) {
-    console.error("Erro no leitor de código de barras:", err);
-    if (!cancelada()) {
-      pararScannerGenerico(scannerState, areaId, btnId);
-      showToast("O leitor de código de barras não carregou — confira a internet e tente de novo", "❌");
-    }
-  }
-}
-
-function pararScannerGenerico(scannerState, areaId, btnId) {
-  // Invalida uma abertura que ainda esteja carregando
-  scannerState.sessao = (scannerState.sessao || 0) + 1;
-
-  clearInterval(scannerState.interval);
-  scannerState.interval = null;
-
-  // Para o loop de leitura do ZXing (sem isso ele continua rodando escondido)
-  if (scannerState.zxingControls) {
-    try { scannerState.zxingControls.stop(); } catch (_) {}
-    scannerState.zxingControls = null;
-  }
-
-  if (scannerState.stream) {
-    scannerState.stream.getTracks().forEach(t => t.stop());
-    scannerState.stream = null;
-  }
-
-  const area = document.getElementById(areaId);
-  if (area) {
-    area.style.display = "none";
-    const video = area.querySelector("video");
-    if (video) video.srcObject = null;
-  }
-  const btn = document.getElementById(btnId);
-  if (btn) btn.classList.remove("ativo");
-  scannerState.ativo = false;
-}
 
 // ── Leitor físico (USB/Bluetooth) ─────────────────────────────────
 // Esses leitores "digitam" o código bem rápido e apertam Enter. Se isso
@@ -2712,128 +2408,12 @@ async function fazerBackupPeloBotao() {
   }
 }
 
-// ── Migração única: separar fotos antigas ────────────────────────
-// Converte os produtos que ainda guardam a foto grande no campo "imagem":
-//   1. gera a miniatura e grava em "thumb" no próprio produto
-//   2. copia a foto grande pra coleção produtosImagens/<id>
-//   3. apaga o campo "imagem" do produto (é o que estava pesando na lista)
-// Roda pelo console: migrarFotos()
-// É segura de rodar mais de uma vez — pula quem já foi migrado, então se
-// travar no meio ou você fechar a aba, é só rodar de novo que continua.
-//
-// IMPORTANTE: com o cache local ativo, setDoc/updateDoc retornam assim que
-// gravam no IndexedDB, ANTES do servidor confirmar. Por isso processamos em
-// lotes pequenos e usamos waitForPendingWrites() entre eles: assim esperamos
-// o servidor de verdade e a fila de envio do Firestore não estoura.
-window.migrarFotos = async function (tamanhoLote = 10) {
-  console.log("Buscando produtos direto do servidor...");
-  const snapshot = await getDocs(collection(window.db, "produtos"));
 
-  const pendentes = [];
-  snapshot.forEach((d) => {
-    const dados = d.data();
-    if (dados.imagem) pendentes.push({ id: d.id, nome: dados.nome, imagem: dados.imagem });
-  });
 
-  if (pendentes.length === 0) {
-    console.log("✅ Nada a migrar — todos os produtos já estão no formato novo.");
-    return;
-  }
-
-  const total = pendentes.length;
-  console.log(`Encontrados ${total} produto(s) para migrar.`);
-  console.log("Isso leva vários minutos, e é lento de propósito para não");
-  console.log("sobrecarregar o Firestore. Deixe a aba aberta e aguarde.");
-
-  let ok = 0, falhas = 0, processados = 0;
-  const erros = [];
-  const inicio = Date.now();
-
-  async function migrarUm(prod) {
-    const thumb = await gerarThumbDeBase64(prod.imagem);
-
-    // 1) guarda a foto grande na coleção separada (cópia ANTES de apagar)
-    await setDoc(doc(window.db, IMAGENS_COLLECTION, prod.id), {
-      imagem: prod.imagem,
-      atualizadoEm: serverTimestamp()
-    });
-
-    // 2) grava a miniatura e remove o campo pesado do produto
-    await updateDoc(doc(window.db, "produtos", prod.id), {
-      thumb,
-      imagem: deleteField()
-    });
-  }
-
-  for (let i = 0; i < total; i += tamanhoLote) {
-    const lote = pendentes.slice(i, i + tamanhoLote);
-
-    const resultados = await Promise.allSettled(lote.map(migrarUm));
-    resultados.forEach((r, idx) => {
-      if (r.status === "fulfilled") {
-        ok++;
-      } else {
-        falhas++;
-        erros.push({
-          nome: lote[idx].nome,
-          id: lote[idx].id,
-          erro: r.reason?.message || String(r.reason)
-        });
-      }
-    });
-    processados += lote.length;
-
-    // Espera o servidor confirmar TUDO que foi enfileirado até aqui.
-    // É esta linha que impede a fila de envio de estourar.
-    try {
-      await waitForPendingWrites(window.db);
-    } catch (err) {
-      console.warn("Aguardando reconexão com o servidor...", err?.message || err);
-      await new Promise(r => setTimeout(r, 3000));
-    }
-
-    const pct = Math.round((processados / total) * 100);
-    const seg = Math.round((Date.now() - inicio) / 1000);
-    const restante = total - processados;
-    const estimativa = processados > 0
-      ? Math.round((seg / processados) * restante)
-      : 0;
-    console.log(
-      `${pct}% — ${processados}/${total} confirmados no servidor ` +
-      `(${ok} ok, ${falhas} falhas) — ${seg}s decorridos, ~${estimativa}s restantes`
-    );
-  }
-
-  const segundos = Math.round((Date.now() - inicio) / 1000);
-  console.log(`\n=== Migração concluída em ${segundos}s ===`);
-  console.log(`${ok} migrado(s), ${falhas} falha(s).`);
-
-  if (falhas > 0) {
-    console.log("Produtos que falharam:");
-    console.table(erros);
-    console.log("Rode migrarFotos() de novo para tentar só os que faltaram.");
-  } else {
-    console.log("Rode statusMigracao() para confirmar, depois recarregue com Ctrl+Shift+R.");
-  }
-};
-
-// Mostra quantos produtos ainda faltam migrar, sem alterar nada.
-window.statusMigracao = async function () {
-  const snapshot = await getDocs(collection(window.db, "produtos"));
-  let comImagemAntiga = 0, comThumb = 0, semFoto = 0;
-
-  snapshot.forEach((d) => {
-    const dados = d.data();
-    if (dados.imagem) comImagemAntiga++;
-    else if (dados.thumb) comThumb++;
-    else semFoto++;
-  });
-
-  console.log(`Total de produtos: ${snapshot.size}`);
-  console.log(`  Falta migrar:     ${comImagemAntiga}`);
-  console.log(`  Já migrados:      ${comThumb}`);
-  console.log(`  Sem foto:         ${semFoto}`);
-};
+// ── Migrações antigas (só pelo console) ──────────────────────────
+// O código fica em js/migracoes.js e só é baixado se alguém chamar.
+window.migrarFotos    = async (...args) => (await import("./js/migracoes.js")).migrarFotos(...args);
+window.statusMigracao = async (...args) => (await import("./js/migracoes.js")).statusMigracao(...args);
 
 // ── Tela do histórico ────────────────────────────────────────────
 const TIPOS_MOV = {
@@ -2843,15 +2423,10 @@ const TIPOS_MOV = {
   edicao:    "✏️ Quantidade corrigida na edição",
   reposicao: "🛒 Lista de reposição finalizada",
   criacao:   "🆕 Produto cadastrado",
+  transferencia: "🔁 Transferência entre lojas",
   exclusao:  "🗑 Produto excluído"
 };
 
-function formatarDataHora(ms) {
-  if (!ms) return "";
-  const d = new Date(ms);
-  return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit" }) +
-         " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-}
 
 // Lê um documento de movimentação já com a data em milissegundos
 function lerMovimento(d) {
@@ -2926,17 +2501,94 @@ function salvarNomeAparelho() {
   try { localStorage.setItem(STORAGE_APARELHO, nome); } catch {}
 }
 
+// ── Relatório do mês ─────────────────────────────────────────────
+// Soma o histórico de movimentações do mês: o que mais saiu e entrou.
+// Transferência só muda de loja (não é venda), e cadastro/exclusão/correção
+// na edição não são movimento de verdade — por isso ficam de fora.
+const TIPOS_RELATORIO = new Set(["mais", "menos", "ajuste", "reposicao"]);
+
+function abrirRelatorio() {
+  const selMes  = document.getElementById("selectRelatorioMes");
+  const selLoja = document.getElementById("selectRelatorioLoja");
+
+  // Mês atual e os 11 anteriores
+  const hoje = new Date();
+  selMes.innerHTML = Array.from({ length: 12 }, (_, i) => {
+    const d = new Date(hoje.getFullYear(), hoje.getMonth() - i, 1);
+    const rotulo = d.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+    return `<option value="${d.getFullYear()}-${d.getMonth()}">${escapeHtml(rotulo)}</option>`;
+  }).join("");
+  selLoja.innerHTML = `<option value="">Todas as lojas</option>` +
+    LOJAS.map(l => `<option value="${escapeHtml(l.id)}">${escapeHtml(l.nome)}</option>`).join("");
+
+  abrirModal("modalRelatorio");
+  carregarRelatorio();
+}
+
+async function carregarRelatorio() {
+  const [ano, mes] = document.getElementById("selectRelatorioMes").value.split("-").map(Number);
+  const loja   = document.getElementById("selectRelatorioLoja").value;
+  const resumo = document.getElementById("relatorioResumo");
+  const cont   = document.getElementById("relatorioLista");
+  const inicio = new Date(ano, mes, 1);
+  const fim    = new Date(ano, mes + 1, 1);
+
+  resumo.innerHTML = "";
+  cont.innerHTML = `<p class="historico-vazio">Carregando...</p>`;
+
+  try {
+    const snap = await getDocs(query(collection(window.db, MOV_COLLECTION),
+      where("data", ">=", inicio), where("data", "<", fim)));
+
+    // produtoId → { nome, saidas, entradas }
+    const porProduto = new Map();
+    let saidas = 0, entradas = 0;
+    snap.docs.forEach(d => {
+      const m = d.data();
+      if (!TIPOS_RELATORIO.has(m.tipo)) return;
+      (m.itens || []).forEach(i => {
+        if (loja && i.loja !== loja) return;
+        const delta = Number(i.delta) || 0;
+        if (!delta) return;
+        const atual = estado.todosProdutos.find(p => p.id === i.produtoId);
+        const reg = porProduto.get(i.produtoId) ||
+          { nome: atual ? atual.nome : i.nome, saidas: 0, entradas: 0 };
+        if (delta < 0) { reg.saidas += -delta; saidas += -delta; }
+        else           { reg.entradas += delta; entradas += delta; }
+        porProduto.set(i.produtoId, reg);
+      });
+    });
+
+    resumo.innerHTML = `
+      <div class="relatorio-card"><span>Saíram</span><strong class="negativo">${saidas}</strong></div>
+      <div class="relatorio-card"><span>Entraram</span><strong class="positivo">${entradas}</strong></div>
+      <div class="relatorio-card"><span>Produtos</span><strong>${porProduto.size}</strong></div>`;
+
+    const ranking = [...porProduto.values()]
+      .filter(r => r.saidas > 0)
+      .sort((a, b) => b.saidas - a.saidas || a.nome.localeCompare(b.nome))
+      .slice(0, 30);
+
+    if (ranking.length === 0) {
+      cont.innerHTML = `<p class="historico-vazio">Nenhuma saída registrada neste mês.</p>`;
+      return;
+    }
+    cont.innerHTML = ranking.map((r, i) => `
+      <div class="mov-item">
+        <div class="mov-linha">
+          <span>${i + 1}. ${escapeHtml(r.nome)}</span>
+          <span class="mov-delta negativo">−${r.saidas}</span>
+        </div>
+        ${r.entradas ? `<div class="mov-topo"><span>Entraram ${r.entradas}</span></div>` : ""}
+      </div>`).join("");
+  } catch (err) {
+    console.error("Erro ao carregar o relatório:", err);
+    cont.innerHTML = `<p class="historico-vazio">Não foi possível carregar o relatório.</p>`;
+  }
+}
+
 // ── Event Listeners ───────────────────────────────────────────────
 
-// Pequeno atraso antes de filtrar: evita reconstruir a lista inteira
-// a cada tecla digitada (importante com muitas fotos na lista).
-function debounce(fn, atrasoMs) {
-  let timer = null;
-  return (...args) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => fn(...args), atrasoMs);
-  };
-}
 const filtrarProdutosDebounced = debounce(() => window.filtrarProdutos(), 180);
 
 document.getElementById("btnAdicionar").addEventListener("click", window.adicionarProduto);
@@ -2980,6 +2632,10 @@ document.getElementById("btnHistoricoProduto").addEventListener("click", () => {
   if (produto) abrirHistorico(produto);
 });
 document.getElementById("btnBackup").addEventListener("click", fazerBackupPeloBotao);
+document.getElementById("btnRelatorio").addEventListener("click", abrirRelatorio);
+document.getElementById("btnFecharRelatorio").addEventListener("click", () => fecharModal("modalRelatorio"));
+document.getElementById("selectRelatorioMes").addEventListener("change", carregarRelatorio);
+document.getElementById("selectRelatorioLoja").addEventListener("change", carregarRelatorio);
 document.getElementById("btnCriarLocal").addEventListener("click", criarLocalPeloModal);
 document.getElementById("inputNovoLocal").addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
@@ -3048,6 +2704,7 @@ document.getElementById("btnRemoverFoto").addEventListener("click", removerFotoE
 document.getElementById("btnCancelarAjuste").addEventListener("click", () => fecharModal("modalRemoverQtd"));
 document.getElementById("btnAjusteAdd").addEventListener("click", () => confirmarAjusteQtd("add"));
 document.getElementById("btnAjusteRem").addEventListener("click", () => confirmarAjusteQtd("rem"));
+document.getElementById("btnTransferir").addEventListener("click", transferirEntreLojas);
 document.getElementById("inputRemoverQtd").addEventListener("keydown", (e) => {
   if (e.key === "Enter") confirmarAjusteQtd("add");
 });
@@ -3070,6 +2727,7 @@ document.addEventListener("keydown", (e) => {
     fecharModal("modalReposicao");
     fecharModal("modalLocais");
     fecharModal("modalHistorico");
+    fecharModal("modalRelatorio");
     pararScannerGenerico(estado.scannerBusca, "scannerAreaBusca", "btnBuscaCam");
     pararScannerGenerico(estado.scannerAdd, "scannerAreaAdd", "btnScanAdd");
   }

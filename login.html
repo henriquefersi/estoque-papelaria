@@ -46,6 +46,7 @@
       display: none;
     }
     .erro-login.ativo { display: block; }
+    .login-form { display: flex; flex-direction: column; gap: 16px; }
   </style>
 </head>
 <body>
@@ -57,47 +58,69 @@
         <p>Digite a senha para acessar</p>
       </div>
 
-      <div class="erro-login" id="erroLogin">Senha incorreta.</div>
+      <div class="erro-login" id="erroLogin" role="alert">Senha incorreta.</div>
 
-      <input type="password" id="inputSenha" placeholder="Senha de acesso">
+      <!-- Formulário de verdade: o Enter envia só quando o foco está aqui,
+           e o gerenciador de senhas do navegador reconhece o campo -->
+      <form id="formLogin" class="login-form" novalidate>
+        <input type="text" id="inputUsuario" name="username" autocomplete="username" hidden>
+        <input type="password" id="inputSenha" name="password"
+               placeholder="Senha de acesso" autocomplete="current-password" autofocus>
 
-      <button class="btn-primary" id="btnLogin">
-        <div class="spinner" id="spinnerLogin"></div>
-        <span id="textoLogin">Entrar</span>
-      </button>
+        <button type="submit" class="btn-primary" id="btnLogin">
+          <div class="spinner" id="spinnerLogin"></div>
+          <span id="textoLogin">Entrar</span>
+        </button>
+      </form>
     </div>
   </div>
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/12.10.0/firebase-app.js";
-    import { getAuth, signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/12.10.0/firebase-auth.js";
-
-    const firebaseConfig = {
-      apiKey: "AIzaSyBnFxoOAIn_k1_kWiW0rv7uD2SWsgQytxM",
-      authDomain: "estoque-papelaria.firebaseapp.com",
-      projectId: "estoque-papelaria",
-      storageBucket: "estoque-papelaria.firebasestorage.app",
-      messagingSenderId: "406503306850",
-      appId: "1:406503306850:web:f6c86c32c328fd896f033b"
-    };
+    import { getAuth, signInWithEmailAndPassword, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.10.0/firebase-auth.js";
+    import { firebaseConfig, EMAIL_EQUIPE } from "./js/firebase-config.js";
 
     const app  = initializeApp(firebaseConfig);
     const auth = getAuth(app);
 
+    const form      = document.getElementById("formLogin");
     const btnLogin  = document.getElementById("btnLogin");
     const spinner   = document.getElementById("spinnerLogin");
     const texto     = document.getElementById("textoLogin");
     const erroLogin = document.getElementById("erroLogin");
+    document.getElementById("inputUsuario").value = EMAIL_EQUIPE;
 
-    // E-mail fixo, o usuário só digita a senha
-    const EMAIL_FIXO = "equipe@papelaria.com";
+    // Já está logado (ex.: voltou pra esta página)? Vai direto pro app.
+    onAuthStateChanged(auth, (user) => {
+      if (user) window.location.replace("index.html");
+    });
 
-    async function fazerLogin() {
+    function mostrarErro(msg) {
+      erroLogin.textContent = msg;
+      erroLogin.classList.add("ativo");
+    }
+
+    // Cada motivo de falha com a sua mensagem (antes tudo virava "Senha incorreta")
+    function mensagemDoErro(err) {
+      const codigo = (err && err.code) || "";
+      if (!navigator.onLine || codigo === "auth/network-request-failed")
+        return "Sem conexão com a internet. Confira o Wi-Fi ou os dados móveis e tente de novo.";
+      if (codigo === "auth/too-many-requests")
+        return "Muitas tentativas seguidas. Espere alguns minutos e tente de novo.";
+      if (codigo === "auth/invalid-credential" || codigo === "auth/wrong-password"
+          || codigo === "auth/invalid-login-credentials" || codigo === "auth/user-not-found")
+        return "Senha incorreta.";
+      if (codigo === "auth/user-disabled")
+        return "O acesso da equipe foi desativado. Fale com o responsável.";
+      return `Não foi possível entrar (${codigo || "erro desconhecido"}).`;
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
       const senha = document.getElementById("inputSenha").value;
 
       if (!senha) {
-        erroLogin.textContent = "Digite a senha.";
-        erroLogin.classList.add("ativo");
+        mostrarErro("Digite a senha.");
         return;
       }
 
@@ -107,21 +130,16 @@
       erroLogin.classList.remove("ativo");
 
       try {
-        await signInWithEmailAndPassword(auth, EMAIL_FIXO, senha);
-        window.location.href = "index.html";
+        await signInWithEmailAndPassword(auth, EMAIL_EQUIPE, senha);
+        window.location.replace("index.html");
       } catch (err) {
-        erroLogin.textContent = "Senha incorreta.";
-        erroLogin.classList.add("ativo");
+        console.error("Erro no login:", err);
+        mostrarErro(mensagemDoErro(err));
       } finally {
         btnLogin.disabled = false;
         spinner.classList.remove("ativo");
         texto.textContent = "Entrar";
       }
-    }
-
-    btnLogin.addEventListener("click", fazerLogin);
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") fazerLogin();
     });
   </script>
   <script>

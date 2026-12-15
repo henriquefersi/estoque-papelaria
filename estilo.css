@@ -2184,3 +2184,88 @@ ul { list-style: none; padding: 0; }
   border-style: dashed;
   cursor: not-allowed;
 }
+
+/* ── Aviso de versão nova ───────────────────────────────────────── */
+.barra-atualizacao {
+  position: fixed;
+  left: 50%;
+  top: 16px;
+  transform: translate(-50%, -150%);
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 18px;
+  background: var(--surface2);
+  border: 1px solid var(--accent);
+  border-radius: 100px;
+  box-shadow: var(--shadow);
+  font-size: 14px;
+  white-space: nowrap;
+  transition: transform 0.3s;
+}
+.barra-atualizacao.ativo { transform: translate(-50%, 0); }
+.barra-atualizacao button {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border: none;
+  border-radius: 100px;
+  color: #fff;
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 13px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+
+/* ── Transferir entre lojas (modal de ajuste) ───────────────────── */
+.transferir-bloco {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.transferir-label { font-size: 13px; color: var(--text-muted); }
+.transferir-row { display: flex; gap: 8px; }
+.transferir-row .select-estoque { flex: 1; min-width: 0; }
+.btn-ajuste-transf {
+  flex: 0 0 auto;
+  padding-left: 16px;
+  padding-right: 16px;
+  background: rgba(124,106,247,0.18);
+  color: var(--accent2);
+  border: 1px solid rgba(124,106,247,0.35);
+}
+
+/* ── Aviso de estoque baixo por produto (modal de editar) ────────── */
+.alerta-minimo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+.alerta-minimo input { width: 72px; flex: 0 0 auto; text-align: center; }
+.chip-estoque.chip-baixo { border-color: rgba(248,113,113,0.35); }
+
+/* ── Relatório do mês ───────────────────────────────────────────── */
+.relatorio-filtros { display: flex; gap: 8px; }
+.relatorio-filtros .select-estoque { flex: 1; min-width: 0; }
+.relatorio-resumo { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.relatorio-card {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.relatorio-card strong { font-size: 20px; color: var(--text); }
+.relatorio-card strong.negativo { color: var(--red); }
+.relatorio-card strong.positivo { color: var(--green); }
+.relatorio-nota { font-size: 11px; color: var(--text-muted); }

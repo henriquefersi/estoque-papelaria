@@ -1,4 +1,4 @@
-const CACHE_NAME = 'papelaria-v28';
+const CACHE_NAME = 'papelaria-v29';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -6,6 +6,13 @@ const ASSETS_TO_CACHE = [
   './login.html',
   './estilo.css',
   './script.js',
+  './js/firebase-config.js',
+  './js/config.js',
+  './js/estoque.js',
+  './js/util.js',
+  './js/busca.js',
+  './js/imagens.js',
+  './js/scanner.js',
   './manifest.json',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
