@@ -16,7 +16,9 @@ import {
   arrayRemove,
   waitForPendingWrites,
   query,
-  where
+  where,
+  orderBy,
+  limit
 } from "https://www.gstatic.com/firebasejs/12.10.0/firebase-firestore.js";
 
 // ZXing: fallback de leitura de código de barras para navegadores
@@ -55,6 +57,13 @@ const REPOS_COLLECTION = "config";
 
 // Listas de reposição: um documento por lista (várias por loja)
 const LISTAS_COLLECTION = "listasReposicao";
+
+// Histórico: cada mudança de quantidade grava um registro aqui.
+// Os registros nunca são alterados nem apagados (as regras do Firestore
+// só permitem criar), então servem de prova do que aconteceu.
+const MOV_COLLECTION    = "movimentacoes";
+const STORAGE_APARELHO  = "nomeAparelho";
+const HISTORICO_LIMITE  = 50;
 
 // Lojas / áreas de estoque. Cada uma tem quantidade e listas de reposição próprias.
 // Para criar mais uma área, basta acrescentar uma linha aqui (o id nunca deve mudar
@@ -124,6 +133,53 @@ function camposDeltaQtd(produto, lojaId, delta) {
   const novo = qtdLojasDe(produto);
   novo[lojaId] = Math.max(0, (novo[lojaId] || 0) + delta);
   return camposQuantidade(novo);
+}
+
+// ── Histórico de movimentações ───────────────────────────────────
+// Nome deste aparelho (aparece no histórico). Dá pra trocar na tela do
+// histórico; até lá usa um nome automático, tipo "Android · 4f2a".
+function nomeAparelho() {
+  try {
+    const salvo = localStorage.getItem(STORAGE_APARELHO);
+    if (salvo) return salvo;
+    const ua  = navigator.userAgent || "";
+    const sis = /iPhone|iPad/.test(ua) ? "iPhone"
+              : /Android/.test(ua)     ? "Android"
+              : /Windows/.test(ua)     ? "Windows"
+              : /Mac/.test(ua)         ? "Mac"
+              : "Aparelho";
+    const nome = `${sis} · ${Math.random().toString(16).slice(2, 6)}`;
+    localStorage.setItem(STORAGE_APARELHO, nome);
+    return nome;
+  } catch {
+    return "Aparelho";
+  }
+}
+
+// Acrescenta um registro de movimentação no batch (grava junto com a
+// mudança do produto: ou as duas coisas acontecem, ou nenhuma).
+// itens: [{ produtoId, nome, loja, delta }]
+function registrarMovimento(batch, tipo, itens, extra = {}) {
+  let limpos = itens.filter(i => i.delta !== 0);
+  if (limpos.length === 0) {
+    // Excluir um produto zerado também fica registrado
+    if (tipo !== "exclusao" || itens.length === 0) return;
+    limpos = [{ ...itens[0], loja: null, delta: 0 }];
+  }
+  batch.set(doc(collection(window.db, MOV_COLLECTION)), {
+    tipo,
+    itens:      limpos,
+    produtoIds: [...new Set(limpos.map(i => i.produtoId))],
+    aparelho:   nomeAparelho(),
+    data:       serverTimestamp(),
+    dataLocal:  Date.now(),
+    ...extra
+  });
+}
+
+// Itens de movimentação a partir de quantidades por loja: { orionth: 2, ... }
+function itensDeQtds(produtoId, nome, qtds, sinal = 1) {
+  return LOJAS.map(l => ({ produtoId, nome, loja: l.id, delta: sinal * (Number(qtds[l.id]) || 0) }));
 }
 
 // ID do documento ANTIGO (uma lista só por loja) — usado só na migração
@@ -229,6 +285,9 @@ const estado = {
   listenerReposicaoAtivo: false,
   // Flag pra saber se o listener dos locais de estoque já foi iniciado
   listenerLocaisAtivo: false,
+  // Listener em tempo real dos produtos
+  listenerProdutosAtivo: false,
+  unsubProdutos:    null,
   // Loja ativa no momento (cada loja tem sua própria lista de reposição)
   lojaAtiva:        carregarLojaAtiva(),
   // Loja para a qual o listener atual está apontando
@@ -950,15 +1009,23 @@ function resetUpload() {
 }
 
 // ── Produtos ─────────────────────────────────────────────────────
+// Os produtos chegam por um listener em tempo real (onSnapshot):
+// - mudanças feitas em outro aparelho aparecem sozinhas;
+// - um +/− aparece na hora (o Firestore aplica a gravação local antes
+//   de o servidor confirmar), sem tela de "Carregando...";
+// - só os documentos que mudaram são baixados de novo, e não a coleção inteira.
+
+// Chamada pelo login (index.html). Nas chamadas seguintes só redesenha.
 async function mostrarProdutos() {
+  if (estado.listenerProdutosAtivo) {
+    renderizarLista(produtosFiltrados());
+    return;
+  }
+  estado.listenerProdutosAtivo = true;
   showLoading("Buscando produtos...");
 
   try {
-    const querySnapshot = await getDocs(collection(window.db, "produtos"));
-    estado.todosProdutos = [];
-    querySnapshot.forEach((documento) => {
-      estado.todosProdutos.push({ id: documento.id, ...documento.data() });
-    });
+    await iniciarListenerProdutos();
 
     // Converte a lista antiga (1 por loja) para o formato novo — só roda uma vez
     await migrarListasAntigas();
@@ -969,35 +1036,21 @@ async function mostrarProdutos() {
 
     // Limpa das listas abertas qualquer produto que não existe mais.
     // (Produtos com estoque zerado continuam na lista de propósito.)
-    const ajustesReposicao = [];
-    for (const lista of estado.listas) {
-      const produtosLista = lista.produtos || {};
-      for (const id of Object.keys(produtosLista)) {
-        const prod = estado.todosProdutos.find(p => p.id === id);
-        if (!prod) {
-          ajustesReposicao.push({ listaId: lista.id, id, acao: "remover" });
+    const existentes = new Set(estado.todosProdutos.map(p => p.id));
+    for (const l of estado.listas) {
+      for (const id of Object.keys(l.produtos || {})) {
+        if (existentes.has(id)) continue;
+        try {
+          await removerItemReposicao(id, l.id);
+        } catch (err) {
+          console.error("Erro ao sincronizar ajuste da reposição:", err);
         }
       }
     }
-
-    // Propaga os ajustes pro Firestore (o listener atualiza a tela depois)
-    for (const ajuste of ajustesReposicao) {
-      try {
-        if (ajuste.acao === "remover") {
-          await removerItemReposicao(ajuste.id, ajuste.listaId);
-        } else {
-          await setItemReposicao(ajuste.id, ajuste.qtd, ajuste.listaId);
-        }
-      } catch (err) {
-        console.error("Erro ao sincronizar ajuste da reposição:", err);
-      }
-    }
-
-    // Reaplicar os filtros ativos (mantém busca e filtro de local após alterações)
-    renderizarLista(produtosFiltrados());
 
     atualizarBannerReposicao();
   } catch (err) {
+    estado.listenerProdutosAtivo = false;
     showToast("Erro ao carregar produtos", "❌");
     console.error(err);
   } finally {
@@ -1005,13 +1058,95 @@ async function mostrarProdutos() {
   }
 }
 
+// Liga o listener e resolve quando a primeira leva de produtos chegar.
+function iniciarListenerProdutos() {
+  return new Promise((resolve, reject) => {
+    let primeira = true;
+    estado.unsubProdutos = onSnapshot(collection(window.db, "produtos"), (snap) => {
+      if (primeira) {
+        primeira = false;
+        estado.todosProdutos = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        renderizarLista(produtosFiltrados());
+        resolve();
+        return;
+      }
+      aplicarMudancasProdutos(snap.docChanges());
+    }, (err) => {
+      console.error("Erro no listener dos produtos:", err);
+      if (primeira) { primeira = false; reject(err); }
+      else showToast("Sem conexão com o banco — tentando de novo", "⚠️");
+    });
+  });
+}
+
+// Aplica no estado e na tela só o que mudou.
+// Mudou só quantidade/foto de produtos que já estão na tela? Troca só
+// aqueles itens. Qualquer outra coisa (produto novo, apagado, nome ou local
+// alterado, que podem mexer na busca e nos filtros) redesenha a lista toda.
+function aplicarMudancasProdutos(mudancas) {
+  if (mudancas.length === 0) return;
+
+  const porId = new Map(estado.todosProdutos.map((p, i) => [p.id, i]));
+  let redesenharTudo = false;
+  const trocar = [];
+
+  for (const m of mudancas) {
+    const novo = { id: m.doc.id, ...m.doc.data() };
+    const idx  = porId.get(novo.id);
+
+    if (m.type === "added") {
+      if (idx === undefined) {
+        estado.todosProdutos.push(novo);
+        porId.set(novo.id, estado.todosProdutos.length - 1);
+      } else {
+        estado.todosProdutos[idx] = novo;
+      }
+      redesenharTudo = true;
+    } else if (m.type === "removed") {
+      if (idx !== undefined) estado.todosProdutos.splice(idx, 1);
+      porId.clear();
+      estado.todosProdutos.forEach((p, i) => porId.set(p.id, i));
+      delete estado.cacheImagens[novo.id];
+      redesenharTudo = true;
+    } else { // modified
+      const antigo = idx !== undefined ? estado.todosProdutos[idx] : null;
+      if (idx === undefined) {
+        estado.todosProdutos.push(novo);
+        redesenharTudo = true;
+      } else {
+        estado.todosProdutos[idx] = novo;
+        const mesmaBusca = antigo
+          && antigo.nome === novo.nome
+          && (antigo.codigoBarras || "") === (novo.codigoBarras || "")
+          && String(antigo.estoque || "") === String(novo.estoque || "");
+        if (!mesmaBusca) redesenharTudo = true;
+        else trocar.push(novo);
+      }
+    }
+  }
+
+  if (redesenharTudo) {
+    renderizarLista(produtosFiltrados());
+  } else {
+    for (const produto of trocar) {
+      const atual = lista.querySelector(`li[data-produto-id="${CSS.escape(produto.id)}"]`);
+      if (atual) atual.replaceWith(criarItemProduto(produto));
+    }
+    atualizarTotais(produtosFiltrados());
+  }
+
+  // Locais mostram quantos produtos usam cada um
+  const modalLocais = document.getElementById("modalLocais");
+  if (modalLocais && modalLocais.classList.contains("ativo")) renderizarGerenciarLocais();
+
+  // A lista de reposição aberta mostra o estoque de cada produto
+  const modalRepo = document.getElementById("modalReposicao");
+  if (modalRepo && modalRepo.classList.contains("ativo")) renderizarModalReposicao();
+  atualizarBannerReposicao();
+}
+
 function renderizarLista(produtos) {
   lista.innerHTML = "";
-
-  let totalProdutos = 0;
-  let totalItens    = 0;
-  const totaisLoja  = {};
-  LOJAS.forEach(l => { totaisLoja[l.id] = 0; });
 
   if (produtos.length === 0) {
     lista.innerHTML = `
@@ -1021,7 +1156,35 @@ function renderizarLista(produtos) {
       </div>`;
   }
 
-  produtos.forEach((produto) => {
+  // Monta tudo fora da tela e insere de uma vez (bem mais rápido)
+  const frag = document.createDocumentFragment();
+  produtos.forEach(produto => frag.appendChild(criarItemProduto(produto)));
+  lista.appendChild(frag);
+
+  atualizarTotais(produtos);
+}
+
+// Totais do resumo (produtos, itens e itens por loja) dos produtos mostrados
+function atualizarTotais(produtos) {
+  let totalItens   = 0;
+  const totaisLoja = {};
+  LOJAS.forEach(l => { totaisLoja[l.id] = 0; });
+  produtos.forEach(produto => {
+    const qtdLojas = qtdLojasDe(produto);
+    LOJAS.forEach(l => { totaisLoja[l.id] += qtdLojas[l.id] || 0; });
+    totalItens += qtdTotal(produto);
+  });
+
+  document.getElementById("totalProdutos").textContent = produtos.length;
+  document.getElementById("totalItens").textContent    = totalItens;
+  LOJAS.forEach(l => {
+    const el = document.getElementById(`totalItens_${l.id}`);
+    if (el) el.textContent = totaisLoja[l.id];
+  });
+}
+
+// Cria o <li> de um produto na lista principal
+function criarItemProduto(produto) {
     const qtdLojas     = qtdLojasDe(produto);
     const total        = qtdTotal(produto);
     // Quantidade da loja selecionada: é nela que os botões +/− mexem
@@ -1110,19 +1273,7 @@ function renderizarLista(produtos) {
       confirmarRemover(produto.id, produto.nome)
     );
 
-    lista.appendChild(li);
-    totalProdutos++;
-    totalItens += total;
-    LOJAS.forEach(l => { totaisLoja[l.id] += qtdLojas[l.id] || 0; });
-  });
-
-  document.getElementById("totalProdutos").textContent = totalProdutos;
-  document.getElementById("totalItens").textContent    = totalItens;
-  LOJAS.forEach(l => {
-    const el = document.getElementById(`totalItens_${l.id}`);
-    if (el) el.textContent = totaisLoja[l.id];
-  });
-
+    return li;
 }
 
 window.mostrarProdutos = mostrarProdutos;
@@ -1440,13 +1591,17 @@ window.adicionarProduto = async function () {
 
   try {
     // O documento do produto guarda só a miniatura (leve, usada na lista).
-    const ref = await addDoc(collection(window.db, "produtos"), {
+    const ref = doc(collection(window.db, "produtos"));
+    const batchNovo = writeBatch(window.db);
+    batchNovo.set(ref, {
       nome,
       ...camposQuantidade(qtdInicial),
       thumb: estado.imagemThumb || "",
       codigoBarras: codigoBarras || "",
       estoque: estoqueLocal || ""
     });
+    registrarMovimento(batchNovo, "criacao", itensDeQtds(ref.id, nome, qtdInicial));
+    await batchNovo.commit();
 
     // A foto em tamanho grande vai pra coleção separada, com o mesmo id.
     // Se falhar, o produto continua cadastrado — só fica sem a foto ampliada.
@@ -1473,7 +1628,6 @@ window.adicionarProduto = async function () {
     } else {
       showToast(`"${nome}" adicionado ao estoque!`);
     }
-    await mostrarProdutos();
   } catch (err) {
     showToast("Erro ao adicionar produto", "❌");
     console.error(err);
@@ -1485,20 +1639,22 @@ window.adicionarProduto = async function () {
 };
 
 // ── Quantidade (sempre na loja selecionada) ──────────────────────
-async function alterarQtdLoja(produto, lojaId, delta) {
-  await updateDoc(doc(window.db, "produtos", produto.id), camposDeltaQtd(produto, lojaId, delta));
+async function alterarQtdLoja(produto, lojaId, delta, tipo = "ajuste") {
+  const batch = writeBatch(window.db);
+  batch.update(doc(window.db, "produtos", produto.id), camposDeltaQtd(produto, lojaId, delta));
+  registrarMovimento(batch, tipo, [{ produtoId: produto.id, nome: produto.nome, loja: lojaId, delta }]);
+  await batch.commit();
 }
 
+// +/− não esperam o servidor: o listener mostra a mudança na hora
+// e o Firestore envia a gravação em segundo plano (inclusive offline).
 async function aumentar(produto) {
   const loja = estado.lojaAtiva;
-  showLoading("Atualizando...");
   try {
-    await alterarQtdLoja(produto, loja, +1);
-    await mostrarProdutos();
+    await alterarQtdLoja(produto, loja, +1, "mais");
   } catch (err) {
     showToast("Erro ao atualizar", "❌");
     console.error(err);
-    hideLoading();
   }
 }
 
@@ -1506,14 +1662,11 @@ async function diminuir(produto) {
   const loja = estado.lojaAtiva;
   const atual = qtdNaLoja(produto, loja);
   if (atual <= 0) { showToast(`Quantidade na ${nomeLoja(loja)} já é zero`, "⚠️"); return; }
-  showLoading("Atualizando...");
   try {
-    await alterarQtdLoja(produto, loja, -1);
-    await mostrarProdutos();
+    await alterarQtdLoja(produto, loja, -1, "menos");
   } catch (err) {
     showToast("Erro ao atualizar", "❌");
     console.error(err);
-    hideLoading();
   }
 }
 
@@ -1554,14 +1707,13 @@ async function confirmarAjusteQtd(tipo) {
   texto.textContent = isAdd ? "Adicionando..." : "Removendo...";
 
   try {
-    await alterarQtdLoja(estado.produtoAtual.produto, estado.produtoAtual.loja, isAdd ? qtd : -qtd);
+    await alterarQtdLoja(estado.produtoAtual.produto, estado.produtoAtual.loja, isAdd ? qtd : -qtd, "ajuste");
     fecharModal("modalRemoverQtd");
     showToast(
       isAdd
         ? `+${qtd} em "${estado.produtoAtual.nome}" (${nomeLoja(estado.produtoAtual.loja)})`
         : `−${qtd} de "${estado.produtoAtual.nome}" (${nomeLoja(estado.produtoAtual.loja)})`
     );
-    await mostrarProdutos();
   } catch (err) {
     showToast("Erro ao atualizar", "❌");
     console.error(err);
@@ -1695,11 +1847,18 @@ window.salvarEdicao = async function () {
     const original = estado.editarQtdOriginal || {};
     const mudouQtd = LOJAS.some(l => (novasQtds[l.id] || 0) !== (original[l.id] || 0));
     if (mudouQtd) Object.assign(dados, camposQuantidade(novasQtds));
+    const itensMov = mudouQtd
+      ? LOJAS.map(l => ({ produtoId: id, nome: novoNome, loja: l.id,
+                          delta: (novasQtds[l.id] || 0) - (original[l.id] || 0) }))
+      : [];
     if (foto.alterada || foto.remover) {
       dados.thumb  = foto.alterada ? foto.thumb : "";
       dados.imagem = deleteField(); // apaga a foto do formato antigo, se ainda existir
     }
-    await updateDoc(doc(window.db, "produtos", id), dados);
+    const batchEdit = writeBatch(window.db);
+    batchEdit.update(doc(window.db, "produtos", id), dados);
+    registrarMovimento(batchEdit, "edicao", itensMov);
+    await batchEdit.commit();
 
     // Foto grande na coleção separada (mesmo id do produto)
     if (foto.alterada) {
@@ -1725,7 +1884,6 @@ window.salvarEdicao = async function () {
 
     fecharModal("modalEditar");
     showToast(`"${novoNome}" atualizado!`);
-    await mostrarProdutos();
   } catch (err) {
     showToast("Erro ao salvar", "❌");
     console.error(err);
@@ -1792,7 +1950,11 @@ function confirmarRemover(id, nome) {
 async function remover(id, nome) {
   showLoading("Removendo produto...");
   try {
-    await deleteDoc(doc(window.db, "produtos", id));
+    const produto = estado.todosProdutos.find(p => p.id === id);
+    const batchDel = writeBatch(window.db);
+    batchDel.delete(doc(window.db, "produtos", id));
+    if (produto) registrarMovimento(batchDel, "exclusao", itensDeQtds(id, nome, qtdLojasDe(produto), -1));
+    await batchDel.commit();
 
     // Apaga também a foto grande da coleção separada (senão fica lixo no banco)
     try {
@@ -1822,7 +1984,7 @@ async function remover(id, nome) {
     }
 
     showToast(`"${nome}" removido`, "🗑️");
-    await mostrarProdutos();
+    hideLoading();
   } catch (err) {
     showToast("Erro ao remover", "❌");
     hideLoading();
@@ -2126,12 +2288,16 @@ async function finalizarReposicao() {
     const batch = writeBatch(window.db);
     // Desconta da quantidade da loja desta lista
     const lojaLista = estado.lojaAtiva;
+    const itensMov = [];
     itens.forEach(({ id, qtdLevar, produto }) => {
       // Nunca desconta mais do que tem na loja (o que aparece na tela)
       const desconto = Math.min(qtdLevar, qtdNaLoja(produto, lojaLista));
       if (desconto <= 0) return;
       batch.update(doc(window.db, "produtos", id), camposDeltaQtd(produto, lojaLista, -desconto));
+      itensMov.push({ produtoId: id, nome: produto.nome, loja: lojaLista, delta: -desconto });
     });
+    // Um registro só para a lista inteira
+    registrarMovimento(batch, "reposicao", itensMov, { lista: nomeListaAtiva() });
     // Apaga a lista no mesmo batch (atomicidade total).
     // O listener percebe que ela sumiu e passa para a próxima lista aberta.
     batch.delete(refReposicao());
@@ -2139,7 +2305,6 @@ async function finalizarReposicao() {
 
     fecharModal("modalReposicao");
     showToast(`${itens.length} produto(s) descontado(s) do estoque!`, "✅");
-    await mostrarProdutos();
   } catch (err) {
     estado.finalizandoLocal = false; // reseta a flag em caso de erro
     showToast("Erro ao descontar do estoque", "❌");
@@ -2353,31 +2518,62 @@ window.alternarScannerAdd = async function () {
   });
 };
 
-// Baixa um arquivo JSON com todos os produtos, do jeito que estão agora.
-// Rede de segurança antes da migração. Rode pelo console: baixarBackup()
+// Baixa um arquivo JSON com os dados do app: produtos, listas de reposição,
+// locais e histórico. As fotos grandes ficam de fora (são pesadas); as
+// miniaturas vão junto, dentro de cada produto.
+// Usado pelo botão "💾 Backup" do topo (também dá pra rodar pelo console).
 window.baixarBackup = async function () {
-  console.log("Baixando todos os produtos do servidor...");
-  const snapshot = await getDocs(collection(window.db, "produtos"));
+  const lerColecao = async (nome) => {
+    const snap = await getDocs(collection(window.db, nome));
+    return snap.docs.map(d => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) }));
+  };
 
-  const dados = [];
-  snapshot.forEach((d) => dados.push({ id: d.id, ...d.data() }));
+  const [produtos, listas, config, movimentacoes] = await Promise.all([
+    lerColecao("produtos"),
+    lerColecao(LISTAS_COLLECTION),
+    lerColecao(REPOS_COLLECTION),
+    lerColecao(MOV_COLLECTION)
+  ]);
 
+  const dados = {
+    geradoEm: new Date().toISOString(),
+    produtos,
+    listasReposicao: listas,
+    config,
+    movimentacoes
+  };
   const json = JSON.stringify(dados);
-  const tamanhoMB = (json.length / 1024 / 1024).toFixed(1);
 
-  const data = new Date().toISOString().slice(0, 10);
+  // Data local (toISOString usaria UTC e, à noite, já seria o dia seguinte)
+  const agora = new Date();
+  const data  = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}-${String(agora.getDate()).padStart(2, "0")}`;
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-  a.download = `backup-produtos-${data}.json`;
+  a.download = `backup-estoque-${data}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 
-  console.log(`✅ Backup gerado: ${dados.length} produtos, ~${tamanhoMB} MB.`);
-  console.log("Confira se o arquivo apareceu na pasta Downloads antes de migrar.");
-  return `${dados.length} produtos salvos`;
+  return { produtos: produtos.length, listas: listas.length, movimentacoes: movimentacoes.length,
+           tamanhoMB: Number((json.length / 1024 / 1024).toFixed(1)) };
 };
+
+async function fazerBackupPeloBotao() {
+  const btn = document.getElementById("btnBackup");
+  btn.disabled = true;
+  btn.textContent = "💾 Gerando...";
+  try {
+    const r = await window.baixarBackup();
+    showToast(`Backup baixado: ${r.produtos} produtos (${r.tamanhoMB} MB)`, "💾");
+  } catch (err) {
+    console.error("Erro ao gerar backup:", err);
+    showToast("Erro ao gerar o backup", "❌");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "💾 Backup";
+  }
+}
 
 // ── Migração única: separar fotos antigas ────────────────────────
 // Converte os produtos que ainda guardam a foto grande no campo "imagem":
@@ -2502,6 +2698,97 @@ window.statusMigracao = async function () {
   console.log(`  Sem foto:         ${semFoto}`);
 };
 
+// ── Tela do histórico ────────────────────────────────────────────
+const TIPOS_MOV = {
+  mais:      "➕ Adicionou 1",
+  menos:     "➖ Tirou 1",
+  ajuste:    "🔢 Ajuste de quantidade",
+  edicao:    "✏️ Quantidade corrigida na edição",
+  reposicao: "🛒 Lista de reposição finalizada",
+  criacao:   "🆕 Produto cadastrado",
+  exclusao:  "🗑 Produto excluído"
+};
+
+function formatarDataHora(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit" }) +
+         " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+}
+
+// Lê um documento de movimentação já com a data em milissegundos
+function lerMovimento(d) {
+  const m = d.data({ serverTimestamps: "estimate" });
+  const ms = m.data && typeof m.data.toMillis === "function" ? m.data.toMillis() : (m.dataLocal || 0);
+  return { id: d.id, ...m, ms };
+}
+
+function renderizarHistorico(movs, produtoId = null) {
+  const cont = document.getElementById("listaHistorico");
+  if (movs.length === 0) {
+    cont.innerHTML = `<p class="historico-vazio">Nenhuma movimentação registrada ainda.</p>`;
+    return;
+  }
+  cont.innerHTML = movs.map(m => {
+    // No histórico de um produto, mostra só as linhas dele
+    const itens = (m.itens || []).filter(i => !produtoId || i.produtoId === produtoId);
+    const linhas = itens.map(i => {
+      const sinal  = i.delta > 0 ? "+" : "";
+      const classe = i.delta > 0 ? "positivo" : i.delta < 0 ? "negativo" : "";
+      const loja   = i.loja ? nomeLoja(i.loja) : "";
+      return `<div class="mov-linha">
+          <span>${escapeHtml(i.nome)}${loja ? ` · ${escapeHtml(loja)}` : ""}</span>
+          <span class="mov-delta ${classe}">${i.delta ? sinal + i.delta : ""}</span>
+        </div>`;
+    }).join("");
+    const lista = m.lista ? ` · ${escapeHtml(m.lista)}` : "";
+    return `<div class="mov-item">
+        <div class="mov-topo">
+          <span class="mov-tipo">${escapeHtml(TIPOS_MOV[m.tipo] || m.tipo)}${lista}</span>
+          <span>${escapeHtml(formatarDataHora(m.ms))}</span>
+        </div>
+        ${linhas}
+        <div class="mov-topo"><span>📱 ${escapeHtml(m.aparelho || "")}</span></div>
+      </div>`;
+  }).join("");
+}
+
+// produto = null → últimas movimentações de todo o estoque
+async function abrirHistorico(produto = null) {
+  document.getElementById("tituloHistorico").textContent =
+    produto ? `Histórico · ${produto.nome}` : "Últimas movimentações";
+  document.getElementById("inputNomeAparelho").value = nomeAparelho();
+  document.getElementById("listaHistorico").innerHTML =
+    `<p class="historico-vazio">Carregando...</p>`;
+  abrirModal("modalHistorico");
+
+  try {
+    let movs;
+    if (produto) {
+      // array-contains não precisa de índice extra; ordena aqui mesmo
+      const snap = await getDocs(query(collection(window.db, MOV_COLLECTION),
+        where("produtoIds", "array-contains", produto.id)));
+      movs = snap.docs.map(lerMovimento).sort((a, b) => b.ms - a.ms).slice(0, 100);
+    } else {
+      const snap = await getDocs(query(collection(window.db, MOV_COLLECTION),
+        orderBy("data", "desc"), limit(HISTORICO_LIMITE)));
+      movs = snap.docs.map(lerMovimento);
+    }
+    renderizarHistorico(movs, produto ? produto.id : null);
+  } catch (err) {
+    console.error("Erro ao carregar o histórico:", err);
+    document.getElementById("listaHistorico").innerHTML =
+      `<p class="historico-vazio">Não foi possível carregar o histórico.</p>`;
+  }
+}
+
+function salvarNomeAparelho() {
+  const inp  = document.getElementById("inputNomeAparelho");
+  const nome = inp.value.trim().slice(0, 40);
+  if (!nome) { inp.value = nomeAparelho(); return; }
+  try { localStorage.setItem(STORAGE_APARELHO, nome); } catch {}
+}
+
 // ── Event Listeners ───────────────────────────────────────────────
 
 // Pequeno atraso antes de filtrar: evita reconstruir a lista inteira
@@ -2546,6 +2833,16 @@ atualizarBotaoLimparBusca();
 
 // Modal de gerenciar locais
 document.getElementById("btnFecharLocais").addEventListener("click", () => fecharModal("modalLocais"));
+
+// Histórico e backup
+document.getElementById("btnHistorico").addEventListener("click", () => abrirHistorico());
+document.getElementById("btnFecharHistorico").addEventListener("click", () => fecharModal("modalHistorico"));
+document.getElementById("inputNomeAparelho").addEventListener("change", salvarNomeAparelho);
+document.getElementById("btnHistoricoProduto").addEventListener("click", () => {
+  const produto = estado.todosProdutos.find(p => p.id === estado.editarId);
+  if (produto) abrirHistorico(produto);
+});
+document.getElementById("btnBackup").addEventListener("click", fazerBackupPeloBotao);
 document.getElementById("btnCriarLocal").addEventListener("click", criarLocalPeloModal);
 document.getElementById("inputNovoLocal").addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
@@ -2635,6 +2932,7 @@ document.addEventListener("keydown", (e) => {
     fecharModal("modalRemoverQtd");
     fecharModal("modalReposicao");
     fecharModal("modalLocais");
+    fecharModal("modalHistorico");
     pararScannerGenerico(estado.scannerBusca, "scannerAreaBusca", "btnBuscaCam");
     pararScannerGenerico(estado.scannerAdd, "scannerAreaAdd", "btnScanAdd");
   }

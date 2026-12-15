@@ -2090,3 +2090,90 @@ ul { list-style: none; padding: 0; }
 .qtd-lojas-form {
   grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
 }
+
+/* ── Botões do topo (Histórico / Backup / Sair) ─────────────────── */
+.header-acoes {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.btn-header {
+  padding: 7px 16px;
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 100px;
+  color: var(--text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  font-family: 'DM Sans', sans-serif;
+  transition: opacity 0.2s, color 0.2s;
+}
+.btn-header:hover { color: var(--text); }
+.btn-header:disabled { opacity: 0.5; cursor: wait; }
+
+/* ── Histórico de movimentações ─────────────────────────────────── */
+.modal-historico-box {
+  max-width: 520px;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+.historico-aparelho {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.lista-historico {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 80px;
+}
+.historico-vazio {
+  color: var(--text-muted);
+  font-size: 14px;
+  text-align: center;
+  padding: 20px 0;
+}
+.mov-item {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mov-topo {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.mov-tipo { font-weight: 700; color: var(--text); }
+.mov-linha {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+}
+.mov-delta { font-weight: 700; white-space: nowrap; }
+.mov-delta.positivo { color: var(--green); }
+.mov-delta.negativo { color: var(--red); }
+.btn-historico-produto {
+  background: none;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 13px;
+  padding: 9px;
+  cursor: pointer;
+}
+.btn-historico-produto:hover { color: var(--text); border-color: var(--accent); }

@@ -69,6 +69,8 @@
         <option value="">📍 Sem local definido</option>
       </select>
 
+      <button type="button" class="btn-historico-produto" id="btnHistoricoProduto">📜 Ver histórico deste produto</button>
+
       <div id="scannerAreaEditar" style="display:none">
         <video id="scannerVideoEditar" autoplay playsinline muted
                style="width:100%;border-radius:10px;margin-top:4px;max-height:200px;object-fit:cover;background:#000"></video>
@@ -102,6 +104,24 @@
         </button>
       </div>
       <button class="btn-modal-cancel" style="width:100%" id="btnCancelarAjuste">Cancelar</button>
+    </div>
+  </div>
+
+  <!-- Modal: Histórico de movimentações -->
+  <div class="modal-overlay" id="modalHistorico">
+    <div class="modal-box modal-historico-box">
+      <div class="modal-reposicao-header">
+        <h3 class="modal-titulo">📜 <span id="tituloHistorico">Histórico</span></h3>
+        <button class="modal-fechar-x" id="btnFecharHistorico" aria-label="Fechar">✕</button>
+      </div>
+
+      <label class="historico-aparelho">
+        <span>Nome deste aparelho</span>
+        <input type="text" id="inputNomeAparelho" maxlength="40"
+               placeholder="Ex.: Celular do caixa">
+      </label>
+
+      <div id="listaHistorico" class="lista-historico"></div>
     </div>
   </div>
 
@@ -193,18 +213,11 @@
       <div class="header-badge">📎 Papelaria</div>
       <h1>Estoque</h1>
       <p class="subtitulo">Controle simples e prático dos seus produtos</p>
-      <button onclick="window.fazerLogout()" style="
-        margin-top: 12px;
-        padding: 7px 18px;
-        background: rgba(255,255,255,0.05);
-        border: 1px solid rgba(255,255,255,0.1);
-        border-radius: 100px;
-        color: var(--text-muted);
-        font-size: 13px;
-        cursor: pointer;
-        font-family: 'DM Sans', sans-serif;
-        transition: opacity 0.2s;
-      ">Sair 🚪</button>
+      <div class="header-acoes">
+        <button type="button" class="btn-header" id="btnHistorico" title="Ver as últimas movimentações do estoque">📜 Histórico</button>
+        <button type="button" class="btn-header" id="btnBackup" title="Baixar uma cópia de todos os dados">💾 Backup</button>
+        <button type="button" class="btn-header" onclick="window.fazerLogout()">Sair 🚪</button>
+      </div>
     </div>
 
     <!-- Busca integrada com câmera -->

@@ -34,6 +34,13 @@ service cloud.firestore {
       allow read, write: if ehEquipe();
     }
 
+    // Histórico de movimentações: só dá pra criar registros novos.
+    // Ninguém (nem a equipe) altera ou apaga o que já foi registrado.
+    match /movimentacoes/{id} {
+      allow read, create: if ehEquipe();
+      allow update, delete: if false;
+    }
+
     // Qualquer outra coleção fica bloqueada
     match /{document=**} {
       allow read, write: if false;
