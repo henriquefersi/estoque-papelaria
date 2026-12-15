@@ -263,9 +263,9 @@ const estado = {
   editarId:         null,
   termoBusca:       "",          // texto da busca (normalizado) — continua ativo após alterações
   filtroEstoque:    "",          // "" = todos | "1".."4" = local | "sem" = sem local
-  scannerBusca:     { stream: null, interval: null, ativo: false, zxingReader: null },
-  scannerEditar:    { stream: null, interval: null, ativo: false, zxingReader: null },
-  scannerAdd:       { stream: null, interval: null, ativo: false, zxingReader: null },
+  scannerBusca:     { stream: null, interval: null, ativo: false, zxingControls: null, sessao: 0 },
+  scannerEditar:    { stream: null, interval: null, ativo: false, zxingControls: null, sessao: 0 },
+  scannerAdd:       { stream: null, interval: null, ativo: false, zxingControls: null, sessao: 0 },
   // Listas abertas da loja ativa: [{ id, nome, numero, produtos, ordem, ... }]
   listas:           [],
   // Lista em que os produtos estão sendo marcados agora
@@ -860,6 +860,17 @@ function atualizarBannerReposicao() {
 
 // Produtos com estoque zerado na loja também podem entrar na lista.
 async function toggleReposicao(produtoId) {
+  // Produto zerado nas 3 lojas não entra na lista (não tem de onde buscar).
+  // Tirar da lista continua liberado.
+  const jaMarcado = estado.reposicao[produtoId] !== undefined;
+  if (!jaMarcado) {
+    const produto = estado.todosProdutos.find(p => p.id === produtoId);
+    if (produto && qtdTotal(produto) <= 0) {
+      showToast(`"${produto.nome}" está zerado nas 3 lojas — não dá pra pôr na lista`, "⚠️");
+      return;
+    }
+  }
+
   // Nenhuma lista aberta nesta loja: cria uma já com este produto
   if (!listaAtiva()) {
     await criarNovaLista({ [produtoId]: 1 }, [produtoId]);
@@ -911,17 +922,17 @@ async function toggleReposicao(produtoId) {
 }
 
 function atualizarCheckboxesVisuais() {
+  const porId = new Map(estado.todosProdutos.map(p => [p.id, p]));
   document.querySelectorAll(".produto-item").forEach(li => {
     const id = li.dataset.produtoId;
     const check = li.querySelector(".reposicao-check");
     if (!check) return;
-    if (estado.reposicao[id] !== undefined) {
-      check.classList.add("ativo");
-      li.classList.add("produto-marcado");
-    } else {
-      check.classList.remove("ativo");
-      li.classList.remove("produto-marcado");
-    }
+    const marcado = estado.reposicao[id] !== undefined;
+    const produto = porId.get(id);
+    const zerado  = !!produto && qtdTotal(produto) <= 0;
+    check.classList.toggle("ativo", marcado);
+    check.classList.toggle("bloqueado", !marcado && zerado);
+    li.classList.toggle("produto-marcado", marcado);
   });
 }
 
@@ -1216,14 +1227,15 @@ function criarItemProduto(produto) {
       : "";
 
     const marcado     = estado.reposicao[produto.id] !== undefined;
-    const checkAtivo  = marcado ? "ativo" : "";
+    const zerado      = total <= 0;
+    const checkAtivo  = marcado ? "ativo" : (zerado ? "bloqueado" : "");
     const liMarcado   = marcado ? "produto-marcado" : "";
 
     const li = document.createElement("li");
     li.className = `produto-item ${liMarcado}`;
     li.dataset.produtoId = produto.id;
     li.innerHTML = `
-      <button class="reposicao-check ${checkAtivo}" title="Adicionar à lista de reposição"
+      <button class="reposicao-check ${checkAtivo}" title="${zerado && !marcado ? "Zerado nas 3 lojas — não dá pra pôr na lista" : "Adicionar à lista de reposição"}"
               aria-label="Marcar ${nomeHtml} para reposição">
         <span class="reposicao-check-icone">✓</span>
       </button>
@@ -1243,7 +1255,7 @@ function criarItemProduto(produto) {
       <div class="acoes">
         <button class="btn-acao btn-mais"      title="Adicionar 1 na ${nomeLoja(estado.lojaAtiva)}"        aria-label="Adicionar 1 unidade de ${nomeHtml} na ${nomeLoja(estado.lojaAtiva)}">+</button>
         <button class="btn-acao btn-menos"     title="Remover 1 da ${nomeLoja(estado.lojaAtiva)}"          aria-label="Remover 1 unidade de ${nomeHtml} da ${nomeLoja(estado.lojaAtiva)}">−</button>
-        <button class="btn-acao btn-minus-qtd" title="Ajustar quantidade na ${nomeLoja(estado.lojaAtiva)}" aria-label="Ajustar quantidade de ${nomeHtml} na ${nomeLoja(estado.lojaAtiva)}">−N</button>
+        <button class="btn-acao btn-minus-qtd" title="Ajustar quantidade na ${nomeLoja(estado.lojaAtiva)}" aria-label="Ajustar quantidade de ${nomeHtml} na ${nomeLoja(estado.lojaAtiva)}">−/+</button>
         <button class="btn-acao btn-editar"    title="Editar produto"     aria-label="Editar ${nomeHtml}">✏️</button>
         <button class="btn-acao btn-remover"   title="Excluir produto"    aria-label="Excluir ${nomeHtml}">🗑</button>
       </div>
@@ -2342,83 +2354,173 @@ async function excluirListaAtiva() {
 }
 
 // ── Scanner de câmera (genérico) ─────────────────────────────────
-// Usa BarcodeDetector nativo quando disponível (Chrome Android/Desktop)
-// e cai pra ZXing como fallback (Safari iOS, Firefox, etc.).
+// Usa BarcodeDetector nativo quando ele lê os formatos de que precisamos
+// (Chrome Android/Mac) e cai pra ZXing nos outros casos (iPhone, Windows,
+// Firefox e Androids sem o leitor nativo).
+
+// ZXing: DecodeHintType.POSSIBLE_FORMATS = 2, TRY_HARDER = 3
+// (o pacote @zxing/browser não exporta os nomes, só os números)
+const ZXING_HINT_FORMATOS = 2;
+const ZXING_HINT_CAPRICHAR = 3;
+
+// Formatos que o leitor nativo deste aparelho realmente suporta.
+// Alguns Androids têm BarcodeDetector mas não leem nada (lista vazia).
+let _formatosNativos = null;
+async function formatosNativosSuportados() {
+  if (_formatosNativos) return _formatosNativos;
+  if (!("BarcodeDetector" in window)) return (_formatosNativos = []);
+  try {
+    const suportados = await BarcodeDetector.getSupportedFormats();
+    _formatosNativos = BARCODE_FORMATS.filter(f => suportados.includes(f));
+  } catch {
+    _formatosNativos = [];
+  }
+  return _formatosNativos;
+}
+
+// Mensagem clara pra cada motivo de a câmera não abrir
+function mensagemErroCamera(err) {
+  const nome = err && err.name;
+  if (nome === "NotAllowedError" || nome === "SecurityError")
+    return "Câmera bloqueada — libere a permissão da câmera nas configurações do navegador";
+  if (nome === "NotReadableError" || nome === "TrackStartError" || nome === "AbortError")
+    return "A câmera está sendo usada por outro app — feche-o e tente de novo";
+  if (nome === "NotFoundError" || nome === "OverconstrainedError")
+    return "Nenhuma câmera encontrada neste aparelho";
+  return `Não foi possível abrir a câmera (${nome || "erro"})`;
+}
+
+async function abrirCamera() {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+  } catch (err) {
+    // Algumas câmeras recusam a resolução pedida: tenta de novo sem exigências
+    if (err && (err.name === "OverconstrainedError" || err.name === "NotFoundError")) {
+      return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    }
+    throw err;
+  }
+}
+
+// Todos os scanners da tela, pra garantir que só um usa a câmera por vez
+function todosScanners() {
+  return [
+    [estado.scannerBusca,  "scannerAreaBusca",  "btnBuscaCam"],
+    [estado.scannerEditar, "scannerAreaEditar", "btnScanEditar"],
+    [estado.scannerAdd,    "scannerAreaAdd",    "btnScanAdd"]
+  ];
+}
+
 async function iniciarScannerGenerico(scannerState, config) {
   const { areaId, videoId, btnId, onDetect } = config;
   const area  = document.getElementById(areaId);
   const video = document.getElementById(videoId);
   const btn   = document.getElementById(btnId);
 
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showToast("Este navegador não libera a câmera — use o Chrome ou o Safari atualizados", "❌");
+    return;
+  }
+
+  // Fecha qualquer outro scanner aberto (duas câmeras ao mesmo tempo
+  // falham em vários celulares)
+  for (const [st, a, b] of todosScanners()) {
+    if (st !== scannerState && (st.ativo || st.stream)) pararScannerGenerico(st, a, b);
+  }
+
+  // Cada abertura ganha um número: se o usuário fechar enquanto a câmera
+  // ou o ZXing ainda estão carregando, a abertura antiga não continua.
+  const sessao = (scannerState.sessao || 0) + 1;
+  scannerState.sessao = sessao;
+  const cancelada = () => scannerState.sessao !== sessao;
+
+  btn.classList.add("ativo");
+  scannerState.ativo = true;
+
+  let stream;
   try {
-    scannerState.stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: "environment" },
-        width:  { ideal: 1280 },
-        height: { ideal: 720 }
-      },
-      audio: false
-    });
-    video.srcObject = scannerState.stream;
-    video.setAttribute("playsinline", "true"); // garante inline no iOS
-    video.muted = true;
-    area.style.display = "block";
-    btn.classList.add("ativo");
-    scannerState.ativo = true;
-
-    // iOS às vezes não dá play sozinho — forçamos
-    try { await video.play(); } catch (_) {}
-
-    // Flag para garantir que só processamos UMA detecção por sessão.
-    // Sem isso, o ZXing continua disparando o callback em loop até o
-    // stream ser totalmente fechado, causando "código escaneado" piscando.
-    scannerState.detectado = false;
-    const callback = (codigo) => {
-      if (scannerState.detectado) return;
-      scannerState.detectado = true;
+    stream = await abrirCamera();
+  } catch (err) {
+    console.error("Erro ao abrir a câmera:", err);
+    if (!cancelada()) {
       pararScannerGenerico(scannerState, areaId, btnId);
-      onDetect(codigo);
-    };
+      showToast(mensagemErroCamera(err), "❌");
+    }
+    return;
+  }
+  if (cancelada()) { stream.getTracks().forEach(t => t.stop()); return; }
 
-    if ("BarcodeDetector" in window) {
-      // ── Caminho rápido: API nativa (Chrome Android/Desktop)
-      const detector = new BarcodeDetector({ formats: BARCODE_FORMATS });
+  scannerState.stream = stream;
+  area.style.display = "block";
+
+  // Uma detecção por abertura: depois de ler, fecha a câmera
+  scannerState.detectado = false;
+  const callback = (codigo) => {
+    if (cancelada() || scannerState.detectado) return;
+    scannerState.detectado = true;
+    pararScannerGenerico(scannerState, areaId, btnId);
+    if (navigator.vibrate) { try { navigator.vibrate(80); } catch {} }
+    onDetect(String(codigo).trim());
+  };
+
+  try {
+    const formatos = await formatosNativosSuportados();
+    if (cancelada()) return;
+
+    if (formatos.length > 0) {
+      // ── Caminho rápido: API nativa
+      video.srcObject = stream;
+      video.setAttribute("playsinline", "true"); // garante inline no iOS
+      video.muted = true;
+      try { await video.play(); } catch (_) {}
+      const detector = new BarcodeDetector({ formats: formatos });
       scannerState.interval = setInterval(async () => {
-        if (video.readyState !== video.HAVE_ENOUGH_DATA) return;
+        if (video.readyState < video.HAVE_CURRENT_DATA) return;
         try {
           const barcodes = await detector.detect(video);
           if (barcodes.length > 0) callback(barcodes[0].rawValue);
         } catch (_) {}
       }, SCANNER_INTERVALO_MS);
     } else {
-      // ── Fallback: ZXing (Safari iOS, etc.) — carregado sob demanda
+      // ── ZXing — carregado sob demanda
       const ReaderClass = await carregarZXing();
-      const reader = new ReaderClass();
-      scannerState.zxingReader = reader;
-      reader.decodeFromStream(scannerState.stream, video, (result, err) => {
+      if (cancelada()) return;
+      const dicas = new Map([[ZXING_HINT_CAPRICHAR, true]]);
+      const reader = new ReaderClass(dicas, { delayBetweenScanAttempts: 150 });
+      const controles = await reader.decodeFromStream(stream, video, (result) => {
         if (result) callback(result.getText());
         // erros de "não encontrou nada nesse frame" são normais — ignoramos
-      }).catch((e) => {
-        console.error("Erro ZXing:", e);
       });
-
-      const hint = area.querySelector(".scan-hint");
-      if (hint) hint.textContent = "Aponte a câmera para o código de barras";
+      // Guarda os controles pra conseguir parar a leitura de verdade
+      if (cancelada() || scannerState.detectado) { try { controles.stop(); } catch (_) {} return; }
+      scannerState.zxingControls = controles;
     }
+
+    const hint = area.querySelector(".scan-hint");
+    if (hint) hint.textContent = "Aponte a câmera para o código de barras";
   } catch (err) {
-    showToast("Não foi possível acessar a câmera", "❌");
-    console.error(err);
+    console.error("Erro no leitor de código de barras:", err);
+    if (!cancelada()) {
+      pararScannerGenerico(scannerState, areaId, btnId);
+      showToast("O leitor de código de barras não carregou — confira a internet e tente de novo", "❌");
+    }
   }
 }
 
 function pararScannerGenerico(scannerState, areaId, btnId) {
+  // Invalida uma abertura que ainda esteja carregando
+  scannerState.sessao = (scannerState.sessao || 0) + 1;
+
   clearInterval(scannerState.interval);
   scannerState.interval = null;
 
-  // Para o leitor ZXing, se estiver ativo
-  if (scannerState.zxingReader) {
-    try { scannerState.zxingReader.reset(); } catch (_) {}
-    scannerState.zxingReader = null;
+  // Para o loop de leitura do ZXing (sem isso ele continua rodando escondido)
+  if (scannerState.zxingControls) {
+    try { scannerState.zxingControls.stop(); } catch (_) {}
+    scannerState.zxingControls = null;
   }
 
   if (scannerState.stream) {
@@ -2427,11 +2529,46 @@ function pararScannerGenerico(scannerState, areaId, btnId) {
   }
 
   const area = document.getElementById(areaId);
-  if (area) area.style.display = "none";
+  if (area) {
+    area.style.display = "none";
+    const video = area.querySelector("video");
+    if (video) video.srcObject = null;
+  }
   const btn = document.getElementById(btnId);
   if (btn) btn.classList.remove("ativo");
   scannerState.ativo = false;
 }
+
+// ── Leitor físico (USB/Bluetooth) ─────────────────────────────────
+// Esses leitores "digitam" o código bem rápido e apertam Enter. Se isso
+// acontecer sem nenhum campo selecionado, o código vai direto pra busca.
+// (Com a busca selecionada, o próprio campo já recebe o código.)
+const leitorFisico = { buffer: "", ultimo: 0 };
+document.addEventListener("keydown", (e) => {
+  const alvo = e.target;
+  const digitando = alvo && (alvo.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(alvo.tagName));
+  if (digitando || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (document.querySelector(".modal-overlay.ativo")) return;
+
+  const agora = Date.now();
+  if (agora - leitorFisico.ultimo > 80) leitorFisico.buffer = ""; // pausa longa = pessoa digitando
+  leitorFisico.ultimo = agora;
+
+  if (e.key === "Enter") {
+    const codigo = leitorFisico.buffer;
+    leitorFisico.buffer = "";
+    if (/^\d{6,}$/.test(codigo)) {
+      e.preventDefault();
+      const campo = document.getElementById("campoBusca");
+      campo.value = codigo;
+      window.filtrarProdutos();
+      const achou = estado.todosProdutos.some(p => p.codigoBarras && p.codigoBarras.includes(codigo));
+      showToast(achou ? "Código lido!" : `Código ${codigo} não cadastrado`, achou ? "✅" : "⚠️");
+    }
+    return;
+  }
+  if (/^[0-9]$/.test(e.key)) leitorFisico.buffer += e.key;
+});
 
 // ── Scanner integrado na busca principal ─────────────────────────
 window.alternarScannerBusca = async function () {

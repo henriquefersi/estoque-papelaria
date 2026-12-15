@@ -441,7 +441,7 @@ ul { list-style: none; padding: 0; }
 .btn-menos     { background: rgba(248,113,113,0.15); color: var(--red); }
 .btn-remover   { background: rgba(255,255,255,0.06); color: var(--text-muted); }
 .btn-editar    { background: rgba(124,106,247,0.15); color: var(--accent); }
-.btn-minus-qtd { background: rgba(248,113,113,0.2); color: var(--red); font-size: 13px; }
+.btn-minus-qtd { background: rgba(248,113,113,0.2); color: var(--red); font-size: 12px; letter-spacing: -0.5px; }
 
 /* ── LOADING OVERLAY ── */
 .loading-overlay {
@@ -2177,3 +2177,10 @@ ul { list-style: none; padding: 0; }
   cursor: pointer;
 }
 .btn-historico-produto:hover { color: var(--text); border-color: var(--accent); }
+
+/* Produto zerado nas 3 lojas: o check fica apagado (não entra na lista) */
+.reposicao-check.bloqueado {
+  opacity: 0.3;
+  border-style: dashed;
+  cursor: not-allowed;
+}
