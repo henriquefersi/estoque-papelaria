@@ -61,6 +61,10 @@ export const LOJAS = [
 
 export const LOJA_PADRAO   = "orionth";
 
+// Loja de onde a lista de reposição desconta, se ninguém trocar na hora
+// de finalizar (vale para as listas de todas as lojas).
+export const LOJA_BAIXA_PADRAO = "orionth";
+
 export const STORAGE_LOJA  = "lojaAtiva";   // guarda a loja ativa por dispositivo
 
 export const STORAGE_LISTA = "listaAtiva_"; // + id da loja: lista ativa por dispositivo

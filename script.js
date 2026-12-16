@@ -24,7 +24,7 @@ import {
   normalizarBusca, pontuarBusca
 } from "./js/busca.js";
 import {
-  IMG_SEM_FOTO, ONERROR_SEM_FOTO, IMAGENS_COLLECTION, REPOS_COLLECTION, LISTAS_COLLECTION, MOV_COLLECTION, STORAGE_APARELHO, HISTORICO_LIMITE, LOJAS, LOJA_PADRAO, STORAGE_LOJA, STORAGE_LISTA
+  IMG_SEM_FOTO, ONERROR_SEM_FOTO, IMAGENS_COLLECTION, REPOS_COLLECTION, LISTAS_COLLECTION, MOV_COLLECTION, STORAGE_APARELHO, HISTORICO_LIMITE, LOJAS, LOJA_PADRAO, STORAGE_LOJA, STORAGE_LISTA, LOJA_BAIXA_PADRAO
 } from "./js/config.js";
 import {
   qtdLojasDe, qtdNaLoja, qtdTotal, outrasLojasComEstoque, camposQuantidade, camposDeltaQtd, nomeLoja, limiteBaixo
@@ -1880,8 +1880,8 @@ function abrirModalReposicao() {
     showToast("Nenhuma lista aberta nesta loja", "⚠️");
     return;
   }
-  // Toda vez que abre, a loja de onde descontar volta a ser a da lista
-  estado.lojaBaixa = estado.lojaAtiva;
+  // Toda vez que abre, a loja de onde descontar volta para a padrão (Orion TH)
+  estado.lojaBaixa = LOJA_BAIXA_PADRAO;
   renderizarSeletorDescontarDe();
   renderizarModalReposicao();
   abrirModal("modalReposicao");
@@ -1889,14 +1889,14 @@ function abrirModalReposicao() {
 
 // Loja de onde sai o estoque ao finalizar a lista (vale para a lista toda)
 function lojaDaBaixa() {
-  return LOJAS.some(l => l.id === estado.lojaBaixa) ? estado.lojaBaixa : estado.lojaAtiva;
+  return LOJAS.some(l => l.id === estado.lojaBaixa) ? estado.lojaBaixa : LOJA_BAIXA_PADRAO;
 }
 
 function renderizarSeletorDescontarDe() {
   const sel = document.getElementById("selectDescontarDe");
   if (!sel) return;
   sel.innerHTML = LOJAS.map(l =>
-    `<option value="${escapeHtml(l.id)}"${l.id === lojaDaBaixa() ? " selected" : ""}>${escapeHtml(l.nome)}${l.id === estado.lojaAtiva ? " (loja da lista)" : ""}</option>`
+    `<option value="${escapeHtml(l.id)}"${l.id === lojaDaBaixa() ? " selected" : ""}>${escapeHtml(l.nome)}${l.id === LOJA_BAIXA_PADRAO ? " (padrão)" : ""}</option>`
   ).join("");
 }
 

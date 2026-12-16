@@ -1,4 +1,4 @@
-const CACHE_NAME = 'papelaria-v30';
+const CACHE_NAME = 'papelaria-v31';
 
 const ASSETS_TO_CACHE = [
   './',
