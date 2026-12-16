@@ -188,6 +188,7 @@ h1 {
 }
 
 input[type="text"],
+input[type="password"],
 input[type="number"] {
   width: 100%;
   padding: 13px 16px;
@@ -202,6 +203,7 @@ input[type="number"] {
 }
 
 input[type="text"]:focus,
+input[type="password"]:focus,
 input[type="number"]:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(124,106,247,0.15);
@@ -2269,3 +2271,14 @@ ul { list-style: none; padding: 0; }
 .relatorio-card strong.negativo { color: var(--red); }
 .relatorio-card strong.positivo { color: var(--green); }
 .relatorio-nota { font-size: 11px; color: var(--text-muted); }
+
+/* ── Lista de reposição: de qual loja descontar ─────────────────── */
+.descontar-de {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.descontar-de .select-estoque { flex: 1; min-width: 0; }

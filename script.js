@@ -207,6 +207,7 @@ const estado = {
   unsubProdutos:    null,
   // Loja ativa no momento (cada loja tem sua própria lista de reposição)
   lojaAtiva:        carregarLojaAtiva(),
+  lojaBaixa:        null,   // loja de onde descontar ao finalizar a lista
   // Loja para a qual o listener atual está apontando
   lojaListener:     null,
   // Função para cancelar o listener atual (ao trocar de loja)
@@ -1879,8 +1880,24 @@ function abrirModalReposicao() {
     showToast("Nenhuma lista aberta nesta loja", "⚠️");
     return;
   }
+  // Toda vez que abre, a loja de onde descontar volta a ser a da lista
+  estado.lojaBaixa = estado.lojaAtiva;
+  renderizarSeletorDescontarDe();
   renderizarModalReposicao();
   abrirModal("modalReposicao");
+}
+
+// Loja de onde sai o estoque ao finalizar a lista (vale para a lista toda)
+function lojaDaBaixa() {
+  return LOJAS.some(l => l.id === estado.lojaBaixa) ? estado.lojaBaixa : estado.lojaAtiva;
+}
+
+function renderizarSeletorDescontarDe() {
+  const sel = document.getElementById("selectDescontarDe");
+  if (!sel) return;
+  sel.innerHTML = LOJAS.map(l =>
+    `<option value="${escapeHtml(l.id)}"${l.id === lojaDaBaixa() ? " selected" : ""}>${escapeHtml(l.nome)}${l.id === estado.lojaAtiva ? " (loja da lista)" : ""}</option>`
+  ).join("");
 }
 
 function renderizarModalReposicao() {
@@ -1911,7 +1928,6 @@ function renderizarModalReposicao() {
     .filter(p => p);
 
   itens.forEach((produto, index) => {
-    const estoque    = qtdNaLoja(produto, estado.lojaAtiva);
     const aLevar     = estado.reposicao[produto.id];
     const imagem     = produto.thumb || produto.imagem || IMG_SEM_FOTO;
     const nomeHtml   = escapeHtml(produto.nome);
@@ -1921,15 +1937,18 @@ function renderizarModalReposicao() {
     const pilulas    = LOJAS.map(l => {
       const q = qtdLojas[l.id] || 0;
       const classes = ["qtd-loja-lista"];
-      if (l.id === estado.lojaAtiva) classes.push("qtd-loja-ativa");
+      if (l.id === lojaDaBaixa()) classes.push("qtd-loja-ativa");
       if (q <= limiteBaixo(produto)) classes.push("estoque-baixo");
       return `<span class="${classes.join(" ")}">${l.nome}: <strong>${q <= 0 ? "0" : q}</strong></span>`;
     }).join("");
-    // Loja da lista sem estoque, mas a outra tem: avisa onde buscar
-    const outras     = estoque <= 0 ? outrasLojasComEstoque(produto, estado.lojaAtiva) : [];
-    const avisoOutra = outras.length
-      ? `<span class="tem-em-outra">📦 Tem na ${outras.join(" e na ")}</span>`
-      : "";
+    // A loja escolhida para descontar não tem o bastante: avisa
+    const naBaixa    = qtdNaLoja(produto, lojaDaBaixa());
+    let avisoOutra   = "";
+    if (naBaixa < aLevar) {
+      const outras = outrasLojasComEstoque(produto, lojaDaBaixa());
+      avisoOutra = `<span class="tem-em-outra">⚠️ A ${escapeHtml(nomeLoja(lojaDaBaixa()))} só tem ${Math.max(0, naBaixa)}` +
+        (outras.length ? ` · tem na ${outras.map(escapeHtml).join(" e na ")}` : "") + `</span>`;
+    }
 
     const localTag = nomeEstoque(produto.estoque)
       ? `<span class="estoque-tag estoque-tag-${corEstoque(produto.estoque)}">📍 ${escapeHtml(rotuloEstoque(produto.estoque))}</span>`
@@ -2143,13 +2162,21 @@ async function finalizarReposicao() {
     return;
   }
 
+  // A lista toda sai da loja escolhida em "Descontar de"
+  const lojaBaixa = lojaDaBaixa();
+  itens.forEach(item => {
+    // Nunca desconta mais do que tem na loja (o que aparece na tela)
+    item.desconto = Math.max(0, Math.min(item.qtdLevar, qtdNaLoja(item.produto, lojaBaixa)));
+  });
+
   // Monta mensagem de confirmação
-  const resumo = itens
-    .map(({ produto, qtdLevar }) => `• ${qtdLevar} ${produto.nome}`)
-    .join("\n");
+  const resumo = itens.map(({ produto, qtdLevar, desconto }) => {
+    const falta = desconto < qtdLevar ? ` ⚠️ só tem ${desconto}, sai ${desconto}` : "";
+    return `• ${qtdLevar} ${produto.nome}${falta}`;
+  }).join("\n");
 
   const confirma = confirm(
-    `Confirmar saída?\n\nVai ser descontado do estoque da ${nomeLoja(estado.lojaAtiva)}:\n${resumo}\n\nEssa ação não pode ser desfeita.`
+    `Confirmar saída?\n\nVai ser descontado do estoque da ${nomeLoja(lojaBaixa)}:\n${resumo}\n\nEssa ação não pode ser desfeita.`
   );
 
   if (!confirma) return;
@@ -2168,15 +2195,12 @@ async function finalizarReposicao() {
 
     // Faz tudo numa única operação atômica (batch): desconta estoque + limpa lista
     const batch = writeBatch(window.db);
-    // Desconta da quantidade da loja desta lista
-    const lojaLista = estado.lojaAtiva;
+    // Desconta da loja escolhida em "Descontar de"
     const itensMov = [];
-    itens.forEach(({ id, qtdLevar, produto }) => {
-      // Nunca desconta mais do que tem na loja (o que aparece na tela)
-      const desconto = Math.min(qtdLevar, qtdNaLoja(produto, lojaLista));
+    itens.forEach(({ id, produto, desconto }) => {
       if (desconto <= 0) return;
-      batch.update(doc(window.db, "produtos", id), camposDeltaQtd(produto, lojaLista, -desconto));
-      itensMov.push({ produtoId: id, nome: produto.nome, loja: lojaLista, delta: -desconto });
+      batch.update(doc(window.db, "produtos", id), camposDeltaQtd(produto, lojaBaixa, -desconto));
+      itensMov.push({ produtoId: id, nome: produto.nome, loja: lojaBaixa, delta: -desconto });
     });
     // Um registro só para a lista inteira
     registrarMovimento(batch, "reposicao", itensMov, { lista: nomeListaAtiva() });
@@ -2186,7 +2210,7 @@ async function finalizarReposicao() {
     await batch.commit();
 
     fecharModal("modalReposicao");
-    showToast(`${itens.length} produto(s) descontado(s) do estoque!`, "✅");
+    showToast(`${itens.length} produto(s) descontado(s) da ${nomeLoja(lojaBaixa)}!`, "✅");
   } catch (err) {
     estado.finalizandoLocal = false; // reseta a flag em caso de erro
     showToast("Erro ao descontar do estoque", "❌");
@@ -2705,6 +2729,10 @@ document.getElementById("btnCancelarAjuste").addEventListener("click", () => fec
 document.getElementById("btnAjusteAdd").addEventListener("click", () => confirmarAjusteQtd("add"));
 document.getElementById("btnAjusteRem").addEventListener("click", () => confirmarAjusteQtd("rem"));
 document.getElementById("btnTransferir").addEventListener("click", transferirEntreLojas);
+document.getElementById("selectDescontarDe")?.addEventListener("change", (e) => {
+  estado.lojaBaixa = e.target.value;
+  renderizarModalReposicao();
+});
 document.getElementById("inputRemoverQtd").addEventListener("keydown", (e) => {
   if (e.key === "Enter") confirmarAjusteQtd("add");
 });
