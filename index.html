@@ -445,6 +445,7 @@
     };
   </script>
 
+  <script src="versao.js"></script>
   <script src="script.js" type="module"></script>
 
   <!-- Aviso de versão nova -->
@@ -486,10 +487,25 @@
         }
       });
 
-      // O service worker novo assumiu esta página: oferece recarregar.
-      // (Na primeiríssima instalação não há "versão antiga", então não avisa.)
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
+      // Pergunta ao service worker qual versão ele é
+      function versaoDoServiceWorker(sw) {
+        return new Promise((resolve) => {
+          if (!sw) return resolve(null);
+          const canal = new MessageChannel();
+          const timer = setTimeout(() => resolve(null), 3000);
+          canal.port1.onmessage = (e) => { clearTimeout(timer); resolve(e.data); };
+          sw.postMessage('versao', [canal.port2]);
+        });
+      }
+
+      // Um service worker novo assumiu esta página. Só oferece recarregar se
+      // a versão dele for DIFERENTE da que está na tela (window.APP_VERSAO,
+      // de versao.js). Assim, logo depois de tocar em "Atualizar", a troca
+      // que ainda estava terminando não faz o aviso aparecer de novo.
+      navigator.serviceWorker.addEventListener('controllerchange', async () => {
         if (!jaTinhaVersao) return;
+        const nova = await versaoDoServiceWorker(navigator.serviceWorker.controller);
+        if (!nova || nova === window.APP_VERSAO) return;
         const barra = document.getElementById('barraAtualizacao');
         if (barra) barra.classList.add('ativo');
       });

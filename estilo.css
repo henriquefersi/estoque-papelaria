@@ -1203,6 +1203,7 @@ ul { list-style: none; padding: 0; }
   .modal-overlay,
   .loading-overlay,
   .toast,
+  .barra-atualizacao,
   #pwaInstallBar {
     display: none !important;
   }

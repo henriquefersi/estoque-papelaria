@@ -1,4 +1,6 @@
-const CACHE_NAME = 'papelaria-v31';
+// A versão fica em versao.js (um lugar só, usado também pela página)
+importScripts('./versao.js');
+const CACHE_NAME = self.APP_VERSAO;
 
 const ASSETS_TO_CACHE = [
   './',
@@ -6,6 +8,7 @@ const ASSETS_TO_CACHE = [
   './login.html',
   './estilo.css',
   './script.js',
+  './versao.js',
   './js/firebase-config.js',
   './js/config.js',
   './js/estoque.js',
@@ -73,4 +76,8 @@ self.addEventListener('fetch', (event) => {
 // Permite que a página force a atualização do service worker
 self.addEventListener('message', (event) => {
   if (event.data === 'skipWaiting') self.skipWaiting();
+  // A página pergunta qual versão este service worker é
+  if (event.data === 'versao' && event.ports && event.ports[0]) {
+    event.ports[0].postMessage(CACHE_NAME);
+  }
 });
