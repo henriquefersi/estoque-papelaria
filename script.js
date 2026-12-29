@@ -25,7 +25,7 @@ import {
   normalizarBusca, pontuarBusca, produtosDoCodigo
 } from "./js/busca.js";
 import {
-  IMG_SEM_FOTO, ONERROR_SEM_FOTO, IMAGENS_COLLECTION, REPOS_COLLECTION, LISTAS_COLLECTION, MOV_COLLECTION, STORAGE_APARELHO, HISTORICO_LIMITE, LOJAS, LOJA_PADRAO, STORAGE_LOJA, STORAGE_LISTA, LOJA_BAIXA_PADRAO
+  IMG_SEM_FOTO, ONERROR_SEM_FOTO, IMAGENS_COLLECTION, REPOS_COLLECTION, LISTAS_COLLECTION, MOV_COLLECTION, STORAGE_APARELHO, STORAGE_BACKUP, HISTORICO_LIMITE, LOJAS, LOJA_PADRAO, STORAGE_LOJA, STORAGE_LISTA, LOJA_BAIXA_PADRAO
 } from "./js/config.js";
 import {
   qtdLojasDe, qtdNaLoja, qtdTotal, outrasLojasComEstoque, camposQuantidade, camposDeltaQtd, camposEdicaoQtd, nomeLoja, limiteBaixo, temEmAlgumaLoja, precisaConferir, qtdEditadaValida, perguntaExcluir
@@ -44,7 +44,7 @@ import {
   iniciarScannerGenerico, pararScannerGenerico
 } from "./js/scanner.js";
 import {
-  showLoading, hideLoading, showToast, abrirModal, fecharModal, formatarDataCurta, escapeHtml, formatarDataHora, debounce
+  showLoading, hideLoading, showToast, abrirModal, fecharModal, formatarDataCurta, escapeHtml, formatarDataHora, debounce, rotuloBackup
 } from "./js/util.js";
 
 
@@ -2537,8 +2537,10 @@ window.alternarScannerAdd = async function () {
 // miniaturas vão junto, dentro de cada produto.
 // Usado pelo botão "💾 Backup" do topo (também dá pra rodar pelo console).
 window.baixarBackup = async function () {
+  let semInternet = false; // sem conexão, vem só o que este aparelho já tinha
   const lerColecao = async (nome) => {
     const snap = await getDocs(collection(window.db, nome));
+    if (snap.metadata.fromCache) semInternet = true;
     return snap.docs.map(d => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) }));
   };
 
@@ -2569,9 +2571,20 @@ window.baixarBackup = async function () {
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 
-  return { produtos: produtos.length, listas: listas.length, movimentacoes: movimentacoes.length,
+  // Backup sem internet pode estar incompleto: não conta como o último
+  if (!semInternet) {
+    try { localStorage.setItem(STORAGE_BACKUP, String(Date.now())); } catch { /* sem armazenamento */ }
+  }
+
+  return { semInternet, produtos: produtos.length, listas: listas.length, movimentacoes: movimentacoes.length,
            tamanhoMB: Number((json.length / 1024 / 1024).toFixed(1)) };
 };
+
+function atualizarBotaoBackup() {
+  let ultimo = 0;
+  try { ultimo = Number(localStorage.getItem(STORAGE_BACKUP)) || 0; } catch { /* sem armazenamento */ }
+  document.getElementById("btnBackup").textContent = rotuloBackup(ultimo);
+}
 
 async function fazerBackupPeloBotao() {
   const btn = document.getElementById("btnBackup");
@@ -2579,13 +2592,14 @@ async function fazerBackupPeloBotao() {
   btn.textContent = "💾 Gerando...";
   try {
     const r = await window.baixarBackup();
-    showToast(`Backup baixado: ${r.produtos} produtos (${r.tamanhoMB} MB)`, "💾");
+    if (r.semInternet) alert("Backup baixado SEM internet: pode estar incompleto.\n\nFaça outro quando a conexão voltar.");
+    else showToast(`Backup baixado: ${r.produtos} produtos (${r.tamanhoMB} MB)`, "💾");
   } catch (err) {
     console.error("Erro ao gerar backup:", err);
     showToast("Erro ao gerar o backup", "❌");
   } finally {
     btn.disabled = false;
-    btn.textContent = "💾 Backup";
+    atualizarBotaoBackup();
   }
 }
 
@@ -2812,6 +2826,7 @@ document.getElementById("btnHistoricoProduto").addEventListener("click", () => {
   if (produto) abrirHistorico(produto);
 });
 document.getElementById("btnBackup").addEventListener("click", fazerBackupPeloBotao);
+atualizarBotaoBackup();
 document.getElementById("btnRelatorio").addEventListener("click", abrirRelatorio);
 document.getElementById("btnFecharRelatorio").addEventListener("click", () => fecharModal("modalRelatorio"));
 document.getElementById("selectRelatorioMes").addEventListener("change", carregarRelatorio);

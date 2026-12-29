@@ -48,6 +48,8 @@ export const MOV_COLLECTION    = "movimentacoes";
 
 export const STORAGE_APARELHO  = "nomeAparelho";
 
+export const STORAGE_BACKUP    = "ultimoBackup"; // data do último backup baixado neste aparelho
+
 export const HISTORICO_LIMITE  = 50;
 
 // Lojas / áreas de estoque. Cada uma tem quantidade e listas de reposição próprias.
