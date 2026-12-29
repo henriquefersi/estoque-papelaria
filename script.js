@@ -22,7 +22,7 @@ import {
   limit
 } from "https://www.gstatic.com/firebasejs/12.10.0/firebase-firestore.js";
 import {
-  normalizarBusca, pontuarBusca
+  normalizarBusca, pontuarBusca, produtosDoCodigo
 } from "./js/busca.js";
 import {
   IMG_SEM_FOTO, ONERROR_SEM_FOTO, IMAGENS_COLLECTION, REPOS_COLLECTION, LISTAS_COLLECTION, MOV_COLLECTION, STORAGE_APARELHO, HISTORICO_LIMITE, LOJAS, LOJA_PADRAO, STORAGE_LOJA, STORAGE_LISTA, LOJA_BAIXA_PADRAO
@@ -201,6 +201,7 @@ const estado = {
   produtoAtual:     { id: null, nome: "", qtd: 0 },
   editarId:         null,
   termoBusca:       "",          // texto da busca (normalizado) — continua ativo após alterações
+  codigoLido:       "",          // código que veio da câmera/leitor (e não da digitação)
   filtroEstoque:    "",          // "" = todos | "1".."4" = local | "sem" = sem local
   scannerBusca:     { stream: null, interval: null, ativo: false, zxingControls: null, sessao: 0 },
   scannerEditar:    { stream: null, interval: null, ativo: false, zxingControls: null, sessao: 0 },
@@ -1177,10 +1178,13 @@ window.mostrarProdutos = mostrarProdutos;
 function produtosFiltrados() {
   const termo  = estado.termoBusca;
   const filtro = estado.filtroEstoque;
-  const palavrasBusca = termo ? termo.split(" ").filter(Boolean) : [];
+  // Código lido: vale o código, não a busca tolerante
+  const lido   = estado.codigoLido;
+  const palavrasBusca = termo && !lido ? termo.split(" ").filter(Boolean) : [];
   const pontos = new Map();
 
-  const resultado = estado.todosProdutos.filter(p => {
+  const base = lido ? produtosDoCodigo(estado.todosProdutos, lido) : estado.todosProdutos;
+  const resultado = base.filter(p => {
     // Filtro por local de estoque
     if (filtro === "sem") {
       if (nomeEstoque(p.estoque)) return false;
@@ -1215,9 +1219,18 @@ function produtosFiltrados() {
 window.filtrarProdutos = function () {
   const campo = document.getElementById("campoBusca");
   estado.termoBusca = normalizarBusca(campo.value);
+  if (campo.value.trim() !== estado.codigoLido) estado.codigoLido = ""; // a pessoa digitou outra coisa
   atualizarBotaoLimparBusca();
   renderizarLista(produtosFiltrados());
 };
+
+// Mostra o produto de um código lido e diz se achou algum
+function buscarCodigoLido(codigo) {
+  estado.codigoLido = codigo;
+  document.getElementById("campoBusca").value = codigo;
+  window.filtrarProdutos();
+  return produtosDoCodigo(estado.todosProdutos, codigo).length > 0;
+}
 
 // Mostra o ✕ só quando há algo escrito
 function atualizarBotaoLimparBusca() {
@@ -1230,6 +1243,7 @@ function atualizarBotaoLimparBusca() {
 function esvaziarCampoBusca() {
   document.getElementById("campoBusca").value = "";
   estado.termoBusca = "";
+  estado.codigoLido = "";
   atualizarBotaoLimparBusca();
 }
 
@@ -2421,10 +2435,7 @@ document.addEventListener("keydown", (e) => {
     leitorFisico.buffer = "";
     if (/^\d{6,}$/.test(codigo)) {
       e.preventDefault();
-      const campo = document.getElementById("campoBusca");
-      campo.value = codigo;
-      window.filtrarProdutos();
-      const achou = estado.todosProdutos.some(p => p.codigoBarras && p.codigoBarras.includes(codigo));
+      const achou = buscarCodigoLido(codigo);
       showToast(achou ? "Código lido!" : `Código ${codigo} não cadastrado`, achou ? "✅" : "⚠️");
     }
     return;
@@ -2443,23 +2454,13 @@ window.alternarScannerBusca = async function () {
     videoId: "scannerVideoBusca",
     btnId:   "btnBuscaCam",
     onDetect: (codigo) => {
-      const campo = document.getElementById("campoBusca");
-      campo.value = codigo;
-      estado.termoBusca = normalizarBusca(codigo);
-      atualizarBotaoLimparBusca();
-
       // Limpa o filtro de local pra não esconder o produto escaneado
       estado.filtroEstoque = "";
       document.querySelectorAll(".chip-estoque").forEach(chip => {
         chip.classList.toggle("ativo", chip.dataset.estoque === "");
       });
 
-      const encontrados = estado.todosProdutos.filter(p =>
-        p.codigoBarras && p.codigoBarras.includes(codigo)
-      );
-      renderizarLista(encontrados);
-
-      if (encontrados.length === 0) {
+      if (!buscarCodigoLido(codigo)) {
         showToast(`Código ${codigo} não cadastrado`, "⚠️");
       } else {
         showToast("Código escaneado!", "✅");
@@ -2765,20 +2766,15 @@ document.getElementById("btnAdicionar").addEventListener("click", window.adicion
 document.getElementById("campoBusca").addEventListener("input", filtrarProdutosDebounced);
 document.getElementById("campoBusca").addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
-    e.preventDefault();
-    window.filtrarProdutos();
     e.target.blur(); // esconde o teclado no celular
 
-    // Se o termo parece um código de barras (só dígitos, 8+) e nada foi encontrado, avisa
+    // Só dígitos (8+) e Enter: é um código de barras (o leitor físico faz assim
+    // quando o cursor está na busca). Se nada foi encontrado, avisa.
     const termo = e.target.value.trim();
-    const pareceCodigo = /^\d{8,}$/.test(termo);
-    if (pareceCodigo) {
-      const encontrou = estado.todosProdutos.some(p =>
-        p.codigoBarras && p.codigoBarras.includes(termo)
-      );
-      if (!encontrou) {
-        showToast(`Código ${termo} não cadastrado`, "⚠️");
-      }
+    if (!/^\d{8,}$/.test(termo)) {
+      window.filtrarProdutos();
+    } else if (!buscarCodigoLido(termo)) {
+      showToast(`Código ${termo} não cadastrado`, "⚠️");
     }
   }
 });

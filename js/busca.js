@@ -40,6 +40,14 @@ export function textoBuscaProduto(p) {
   return c;
 }
 
+// Produtos de um código de barras LIDO (câmera ou leitor): quem tem o código
+// igualzinho; só se ninguém tiver, quem tem o código lido como parte do seu.
+export function produtosDoCodigo(produtos, codigo) {
+  const iguais = produtos.filter(p => p.codigoBarras && p.codigoBarras === codigo);
+  if (iguais.length) return iguais;
+  return produtos.filter(p => p.codigoBarras && p.codigoBarras.includes(codigo));
+}
+
 // 2 = todas as palavras batem exatamente | 1 = bate com errinho | 0 = não bate
 export function pontuarBusca(p, palavrasBusca) {
   const { nome, palavras } = textoBuscaProduto(p);
