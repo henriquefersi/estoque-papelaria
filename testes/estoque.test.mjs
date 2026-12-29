@@ -47,3 +47,39 @@ test("produto do formato antigo é convertido na edição", () => {
   const campos = estoque.camposEdicaoQtd(antigo, estoque.qtdLojasDe(antigo), { orionth: 8, orion: 2, site: 0 });
   assert.deepEqual(campos, { qtdLojas: { orionth: 8, orion: 2, site: 0 }, quantidade: 10 });
 });
+
+const negativo = { qtdLojas: { orionth: -1, orion: 3, site: 0 }, quantidade: 2 };
+
+test("saldo negativo aparece com o número real e pede conferência", () => {
+  assert.equal(estoque.qtdNaLoja(negativo, "orionth"), -1);
+  assert.equal(estoque.qtdTotal(negativo), 2);
+  assert.equal(estoque.precisaConferir(negativo), true);
+  assert.equal(estoque.precisaConferir({ qtdLojas: { orionth: 0, orion: 3, site: 0 } }), false);
+  assert.equal(estoque.qtdNaLoja({ quantidade: -2 }, "orionth"), -2); // formato antigo
+});
+
+test("editar para 0 corrige o negativo", () => {
+  const campos = estoque.camposEdicaoQtd(negativo, estoque.qtdLojasDe(negativo), { orionth: 0, orion: 3, site: 0 });
+  assert.deepEqual(gravar(negativo, campos),
+    { qtdLojas: { orionth: 0, orion: 3, site: 0 }, quantidade: 3 });
+});
+
+test("na edição, só passa o negativo que já estava lá", () => {
+  assert.equal(estoque.qtdEditadaValida(-1, -1), true);
+  assert.equal(estoque.qtdEditadaValida(-2, -1), false);
+  assert.equal(estoque.qtdEditadaValida(0, -1), true);
+});
+
+test("produto com peça numa loja e negativo em outra não conta como zerado", () => {
+  const p = { qtdLojas: { orionth: 2, orion: -2, site: 0 } };
+  assert.equal(estoque.qtdTotal(p), 0);
+  assert.equal(estoque.temEmAlgumaLoja(p), true);
+  assert.equal(estoque.temEmAlgumaLoja({ qtdLojas: { orionth: 0, orion: -1, site: 0 } }), false);
+});
+
+test("mais e menos continuam somando no formato novo e convertendo o antigo", () => {
+  assert.deepEqual(gravar(negativo, estoque.camposDeltaQtd(negativo, "orionth", 1)),
+    { qtdLojas: { orionth: 0, orion: 3, site: 0 }, quantidade: 3 });
+  assert.deepEqual(estoque.camposDeltaQtd({ quantidade: 5 }, "orionth", -1),
+    { qtdLojas: { orionth: 4, orion: 0, site: 0 }, quantidade: 4 });
+});

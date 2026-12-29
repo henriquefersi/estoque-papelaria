@@ -28,7 +28,7 @@ import {
   IMG_SEM_FOTO, ONERROR_SEM_FOTO, IMAGENS_COLLECTION, REPOS_COLLECTION, LISTAS_COLLECTION, MOV_COLLECTION, STORAGE_APARELHO, HISTORICO_LIMITE, LOJAS, LOJA_PADRAO, STORAGE_LOJA, STORAGE_LISTA, LOJA_BAIXA_PADRAO
 } from "./js/config.js";
 import {
-  qtdLojasDe, qtdNaLoja, qtdTotal, outrasLojasComEstoque, camposQuantidade, camposDeltaQtd, camposEdicaoQtd, nomeLoja, limiteBaixo
+  qtdLojasDe, qtdNaLoja, qtdTotal, outrasLojasComEstoque, camposQuantidade, camposDeltaQtd, camposEdicaoQtd, nomeLoja, limiteBaixo, temEmAlgumaLoja, precisaConferir, qtdEditadaValida
 } from "./js/estoque.js";
 import {
   comprimirImagem
@@ -757,7 +757,7 @@ async function toggleReposicao(produtoId) {
   const jaMarcado = estado.reposicao[produtoId] !== undefined;
   if (!jaMarcado) {
     const produto = estado.todosProdutos.find(p => p.id === produtoId);
-    if (produto && qtdTotal(produto) <= 0) {
+    if (produto && !temEmAlgumaLoja(produto)) {
       showToast(`"${produto.nome}" está zerado nas 3 lojas — não dá pra pôr na lista`, "⚠️");
       return;
     }
@@ -821,7 +821,7 @@ function atualizarCheckboxesVisuais() {
     if (!check) return;
     const marcado = estado.reposicao[id] !== undefined;
     const produto = porId.get(id);
-    const zerado  = !!produto && qtdTotal(produto) <= 0;
+    const zerado  = !!produto && !temEmAlgumaLoja(produto);
     check.classList.toggle("ativo", marcado);
     check.classList.toggle("bloqueado", !marcado && zerado);
     li.classList.toggle("produto-marcado", marcado);
@@ -976,8 +976,9 @@ function aplicarMudancasProdutos(mudancas) {
           && antigo.nome === novo.nome
           && (antigo.codigoBarras || "") === (novo.codigoBarras || "")
           && String(antigo.estoque || "") === String(novo.estoque || "")
-          // no filtro "estoque baixo", mudar a quantidade pode tirar/pôr o produto da lista
-          && estado.filtroEstoque !== "baixo";
+          // nestes filtros, mudar a quantidade pode tirar/pôr o produto da lista
+          && estado.filtroEstoque !== "baixo"
+          && estado.filtroEstoque !== "conferir";
         if (!mesmaBusca) redesenharTudo = true;
         else trocar.push(novo);
       }
@@ -1075,7 +1076,7 @@ function criarItemProduto(produto) {
       : "";
 
     const marcado     = estado.reposicao[produto.id] !== undefined;
-    const zerado      = total <= 0;
+    const zerado      = !temEmAlgumaLoja(produto);
     const checkAtivo  = marcado ? "ativo" : (zerado ? "bloqueado" : "");
     const liMarcado   = marcado ? "produto-marcado" : "";
 
@@ -1096,7 +1097,7 @@ function criarItemProduto(produto) {
         <span class="nome-produto">${nomeHtml}</span>
         <span class="quantidade-produto quantidade-lojas" aria-label="Quantidade: ${ariaQtd}">
           ${pilulasLojas}
-          <span class="qtd-total">Total: <strong>${total}</strong></span>
+          <span class="qtd-total${total < 0 ? " estoque-baixo" : ""}">Total: <strong>${total}</strong></span>
         </span>
         <span class="produto-tags">${barcodeTag}${localTag}</span>
       </div>
@@ -1159,6 +1160,9 @@ function produtosFiltrados() {
       // (Zerados ficam de fora — senão uma loja quase vazia mostraria tudo.)
       const q = qtdNaLoja(p, estado.lojaAtiva);
       if (q <= 0 || q > limiteBaixo(p)) return false;
+    } else if (filtro === "conferir") {
+      // Negativo em qualquer loja, não só na selecionada
+      if (!precisaConferir(p)) return false;
     } else if (filtro) {
       if (String(p.estoque || "") !== filtro) return false;
     }
@@ -1230,7 +1234,7 @@ function renderizarFiltrosEstoque() {
 
   // Se o filtro ativo apontava para um local que não existe mais, volta pra "Todos"
   if (estado.filtroEstoque && estado.filtroEstoque !== "sem" && estado.filtroEstoque !== "baixo"
-      && !codigos.includes(estado.filtroEstoque)) {
+      && estado.filtroEstoque !== "conferir" && !codigos.includes(estado.filtroEstoque)) {
     estado.filtroEstoque = "";
   }
 
@@ -1243,6 +1247,7 @@ function renderizarFiltrosEstoque() {
 
   html += `<button class="chip-estoque${estado.filtroEstoque === "sem" ? " ativo" : ""}" data-estoque="sem">Sem local</button>`;
   html += `<button class="chip-estoque chip-baixo${estado.filtroEstoque === "baixo" ? " ativo" : ""}" data-estoque="baixo" title="Ainda tem na loja selecionada, mas está acabando (zerados ficam de fora)">⚠️ Acabando</button>`;
+  html += `<button class="chip-estoque chip-baixo${estado.filtroEstoque === "conferir" ? " ativo" : ""}" data-estoque="conferir" title="Quantidade negativa em alguma loja: conte na prateleira e corrija na edição">🔴 Conferir</button>`;
   html += `<button class="chip-estoque chip-gerenciar" id="btnGerenciarLocais" title="Adicionar ou editar locais">⚙️ Locais</button>`;
 
   cont.innerHTML = html;
@@ -1470,7 +1475,7 @@ async function aumentar(produto) {
 async function diminuir(produto) {
   const loja = estado.lojaAtiva;
   const atual = qtdNaLoja(produto, loja);
-  if (atual <= 0) { showToast(`Quantidade na ${nomeLoja(loja)} já é zero`, "⚠️"); return; }
+  if (atual <= 0) { showToast(`Quantidade na ${nomeLoja(loja)} ${atual < 0 ? `está negativa (${atual}): conte e corrija` : "já é zero"}`, "⚠️"); return; }
   try {
     await alterarQtdLoja(produto, loja, -1, "menos");
   } catch (err) {
@@ -1574,7 +1579,7 @@ async function transferirEntreLojas() {
     } else {
       // Produto do formato antigo: grava tudo de uma vez (e já converte)
       const novo = qtdLojasDe(prod);
-      novo[de]   = Math.max(0, (novo[de] || 0) - qtd);
+      novo[de]   = (novo[de] || 0) - qtd;
       novo[para] = (novo[para] || 0) + qtd;
       campos = camposQuantidade(novo);
     }
@@ -1693,7 +1698,7 @@ window.salvarEdicao = async function () {
   let qtdInvalida = false;
   document.querySelectorAll(".input-qtd-editar").forEach(inp => {
     const v = inp.value.trim() === "" ? 0 : parseInt(inp.value, 10);
-    if (isNaN(v) || v < 0) qtdInvalida = true;
+    if (isNaN(v) || !qtdEditadaValida(v, (estado.editarQtdOriginal || {})[inp.dataset.loja])) qtdInvalida = true;
     novasQtds[inp.dataset.loja] = isNaN(v) ? 0 : v;
   });
   if (qtdInvalida) { showToast("Quantidade inválida", "⚠️"); return; }
@@ -1943,7 +1948,7 @@ function renderizarModalReposicao() {
       const classes = ["qtd-loja-lista"];
       if (l.id === lojaDaBaixa()) classes.push("qtd-loja-ativa");
       if (q <= limiteBaixo(produto)) classes.push("estoque-baixo");
-      return `<span class="${classes.join(" ")}">${l.nome}: <strong>${q <= 0 ? "0" : q}</strong></span>`;
+      return `<span class="${classes.join(" ")}">${l.nome}: <strong>${q}</strong></span>`;
     }).join("");
     // A loja escolhida para descontar não tem o bastante: avisa
     const naBaixa    = qtdNaLoja(produto, lojaDaBaixa());

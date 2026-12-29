@@ -1975,7 +1975,8 @@ ul { list-style: none; padding: 0; }
   color: var(--text);
 }
 
-.qtd-loja.estoque-baixo strong { color: var(--red); }
+.qtd-loja.estoque-baixo strong,
+.qtd-total.estoque-baixo strong { color: var(--red); }
 
 .qtd-total {
   background: transparent;

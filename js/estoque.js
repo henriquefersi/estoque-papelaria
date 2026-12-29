@@ -3,14 +3,16 @@ import { increment } from "https://www.gstatic.com/firebasejs/12.10.0/firebase-f
 import { LOJAS, LOJA_MIGRACAO_QTD, LIMITE_ESTOQUE_BAIXO } from "./config.js";
 
 // Quantidade de cada loja de um produto: { orionth: 4, orion: 5 }
+// Pode vir NEGATIVA (dois aparelhos tiraram a mesma peça): mostramos o número
+// real, porque esconder atrás de um zero faz sumir a próxima peça que entrar.
 export function qtdLojasDe(produto) {
   const r = {};
   LOJAS.forEach(l => { r[l.id] = 0; });
   const q = produto && produto.qtdLojas;
   if (q && typeof q === "object") {
-    LOJAS.forEach(l => { r[l.id] = Math.max(0, Number(q[l.id]) || 0); });
+    LOJAS.forEach(l => { r[l.id] = Number(q[l.id]) || 0; });
   } else {
-    r[LOJA_MIGRACAO_QTD] = Math.max(0, Number(produto && produto.quantidade) || 0);
+    r[LOJA_MIGRACAO_QTD] = Number(produto && produto.quantidade) || 0;
   }
   return r;
 }
@@ -23,6 +25,22 @@ export function qtdTotal(produto) {
   return Object.values(qtdLojasDe(produto)).reduce((a, b) => a + b, 0);
 }
 
+// Tem peça em alguma loja? (o total não serve: +2 numa loja e −2 em outra dá zero)
+export function temEmAlgumaLoja(produto) {
+  return Object.values(qtdLojasDe(produto)).some(q => q > 0);
+}
+
+// Alguma loja negativa: precisa contar na prateleira e corrigir
+export function precisaConferir(produto) {
+  return Object.values(qtdLojasDe(produto)).some(q => q < 0);
+}
+
+// Quantidade digitada na edição: não aceita negativo, a não ser o que já
+// estava lá (senão não daria pra mudar só o nome de um produto negativo).
+export function qtdEditadaValida(nova, original) {
+  return nova >= 0 || nova === original;
+}
+
 // Lojas (diferentes da informada) que têm o produto: ["Orion"]
 export function outrasLojasComEstoque(produto, lojaId) {
   const q = qtdLojasDe(produto);
@@ -32,7 +50,7 @@ export function outrasLojasComEstoque(produto, lojaId) {
 // Campos a gravar no produto. "quantidade" continua guardando o TOTAL.
 export function camposQuantidade(qtdLojas) {
   const limpo = {};
-  LOJAS.forEach(l => { limpo[l.id] = Math.max(0, Number(qtdLojas[l.id]) || 0); });
+  LOJAS.forEach(l => { limpo[l.id] = Number(qtdLojas[l.id]) || 0; });
   return {
     qtdLojas:   limpo,
     quantidade: Object.values(limpo).reduce((a, b) => a + b, 0)
@@ -52,7 +70,7 @@ export function camposDeltaQtd(produto, lojaId, delta) {
     };
   }
   const novo = qtdLojasDe(produto);
-  novo[lojaId] = Math.max(0, (novo[lojaId] || 0) + delta);
+  novo[lojaId] = (novo[lojaId] || 0) + delta;
   return camposQuantidade(novo);
 }
 
