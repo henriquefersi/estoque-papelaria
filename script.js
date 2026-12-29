@@ -1753,6 +1753,18 @@ window.salvarEdicao = async function () {
 
   if (!novoNome) { showToast("Digite um nome válido", "⚠️"); return; }
 
+  // Igual ao cadastro: não deixa dois produtos com o mesmo nome.
+  // (Só olha se o nome mudou: repetido antigo continua podendo ser editado.)
+  const outros  = estado.todosProdutos.filter(p => p.id !== estado.editarId);
+  const editado = estado.todosProdutos.find(p => p.id === estado.editarId);
+  const mudouNome = !editado || editado.nome.toLowerCase() !== novoNome.toLowerCase();
+  if (mudouNome && outros.some(p => p.nome.toLowerCase() === novoNome.toLowerCase())) {
+    showToast(`"${novoNome}" já existe no estoque`, "⚠️");
+    return;
+  }
+  // Código repetido pode: só avisa depois de salvar
+  const dupCodigo = novoBarcode ? outros.find(p => p.codigoBarras === novoBarcode) : null;
+
   if (estado.editarFoto.carregando) {
     showToast("Aguarde a imagem terminar de carregar", "⏳");
     return;
@@ -1853,6 +1865,7 @@ window.salvarEdicao = async function () {
 
     fecharModal("modalEditar");
     if (situacao === "pendente") showToast(AVISO_PENDENTE, "📴");
+    else if (dupCodigo) showToast(`"${novoNome}" atualizado (mesmo código de "${dupCodigo.nome}")`, "ℹ️");
     else showToast(`"${novoNome}" atualizado!`);
   } catch (err) {
     showToast("Erro ao salvar", "❌");
