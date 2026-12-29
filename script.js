@@ -28,7 +28,7 @@ import {
   IMG_SEM_FOTO, ONERROR_SEM_FOTO, IMAGENS_COLLECTION, REPOS_COLLECTION, LISTAS_COLLECTION, MOV_COLLECTION, STORAGE_APARELHO, HISTORICO_LIMITE, LOJAS, LOJA_PADRAO, STORAGE_LOJA, STORAGE_LISTA, LOJA_BAIXA_PADRAO
 } from "./js/config.js";
 import {
-  qtdLojasDe, qtdNaLoja, qtdTotal, outrasLojasComEstoque, camposQuantidade, camposDeltaQtd, camposEdicaoQtd, nomeLoja, limiteBaixo, temEmAlgumaLoja, precisaConferir, qtdEditadaValida
+  qtdLojasDe, qtdNaLoja, qtdTotal, outrasLojasComEstoque, camposQuantidade, camposDeltaQtd, camposEdicaoQtd, nomeLoja, limiteBaixo, temEmAlgumaLoja, precisaConferir, qtdEditadaValida, perguntaExcluir
 } from "./js/estoque.js";
 import {
   comprimirImagem
@@ -1927,7 +1927,8 @@ window.fecharModalFoto = function () {
 
 // ── Remover produto ───────────────────────────────────────────────
 function confirmarRemover(id, nome) {
-  if (confirm(`Excluir "${nome}" do estoque?`)) remover(id, nome);
+  const produto = estado.todosProdutos.find(p => p.id === id);
+  if (confirm(perguntaExcluir(produto, nome))) remover(id, nome);
 }
 
 async function remover(id, nome) {

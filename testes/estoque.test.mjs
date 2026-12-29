@@ -83,3 +83,12 @@ test("mais e menos continuam somando no formato novo e convertendo o antigo", ()
   assert.deepEqual(estoque.camposDeltaQtd({ quantidade: 5 }, "orionth", -1),
     { qtdLojas: { orionth: 4, orion: 0, site: 0 }, quantidade: 4 });
 });
+
+test("excluir mostra o que ainda existe em cada loja", () => {
+  const txt = estoque.perguntaExcluir({ qtdLojas: { orionth: 3, orion: 0, site: -1 } }, "Bola");
+  assert.match(txt, /Orion TH: 3/);
+  assert.match(txt, /Site: -1/);
+  assert.doesNotMatch(txt, /Orion: 0/);
+  assert.match(txt, /Não dá para desfazer/);
+  assert.doesNotMatch(estoque.perguntaExcluir({ qtdLojas: { orionth: 0 } }, "Bola"), /Ainda tem/);
+});

@@ -94,6 +94,15 @@ export function camposEdicaoQtd(produto, original, novas) {
   return campos;
 }
 
+// Pergunta antes de excluir, com o que ainda existe em cada loja
+export function perguntaExcluir(produto, nome) {
+  const q = qtdLojasDe(produto);
+  const saldos = LOJAS.filter(l => q[l.id] !== 0).map(l => `• ${l.nome}: ${q[l.id]}`);
+  return `Excluir "${nome}" do estoque?\n\n` +
+    (saldos.length ? `Ainda tem no estoque:\n${saldos.join("\n")}\n\n` : "") +
+    `Não dá para desfazer.`;
+}
+
 // Nome de exibição da loja
 export function nomeLoja(lojaId) {
   const l = LOJAS.find(x => x.id === lojaId);
