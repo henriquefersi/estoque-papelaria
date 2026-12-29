@@ -32,6 +32,15 @@ export function formatarDataCurta(d = new Date()) {
   }).replace(",", "");
 }
 
+// Texto do botão de backup, com há quantos dias foi o último neste aparelho
+export function rotuloBackup(ultimoMs, agora = Date.now()) {
+  if (!ultimoMs) return "💾 Backup";
+  const meiaNoite = (ms) => new Date(ms).setHours(0, 0, 0, 0);
+  const dias = Math.max(0, Math.round((meiaNoite(agora) - meiaNoite(ultimoMs)) / 86400000));
+  const quando = dias === 0 ? "hoje" : dias === 1 ? "ontem" : `há ${dias} dias`;
+  return `💾 Backup (${quando})`;
+}
+
 // Escapa texto digitado pelo usuário antes de colocar no HTML
 export function escapeHtml(txt) {
   return String(txt ?? "")

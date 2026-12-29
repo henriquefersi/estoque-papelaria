@@ -12,6 +12,8 @@ const ASSETS_TO_CACHE = [
   './js/firebase-config.js',
   './js/config.js',
   './js/estoque.js',
+  './js/listas.js',
+  './js/gravacao.js',
   './js/util.js',
   './js/busca.js',
   './js/imagens.js',
