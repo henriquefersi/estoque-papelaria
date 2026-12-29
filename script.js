@@ -3,6 +3,7 @@ import {
   addDoc,
   getDocs,
   getDoc,
+  getDocFromServer,
   doc,
   updateDoc,
   deleteDoc,
@@ -32,6 +33,9 @@ import {
 import {
   comprimirImagem
 } from "./js/imagens.js";
+import {
+  fecharListaNoBatch, lerBaixasPendentes, anotarBaixaPendente, esquecerBaixaPendente, mensagemBaixaRecusada
+} from "./js/listas.js";
 import {
   iniciarScannerGenerico, pararScannerGenerico
 } from "./js/scanner.js";
@@ -81,14 +85,16 @@ function nomeAparelho() {
 // Acrescenta um registro de movimentação no batch (grava junto com a
 // mudança do produto: ou as duas coisas acontecem, ou nenhuma).
 // itens: [{ produtoId, nome, loja, delta }]
+// Devolve o id do registro (ou null, se não havia nada a registrar).
 function registrarMovimento(batch, tipo, itens, extra = {}) {
   let limpos = itens.filter(i => i.delta !== 0);
   if (limpos.length === 0) {
     // Excluir um produto zerado também fica registrado
-    if (tipo !== "exclusao" || itens.length === 0) return;
+    if (tipo !== "exclusao" || itens.length === 0) return null;
     limpos = [{ ...itens[0], loja: null, delta: 0 }];
   }
-  batch.set(doc(collection(window.db, MOV_COLLECTION)), {
+  const ref = doc(collection(window.db, MOV_COLLECTION));
+  batch.set(ref, {
     tipo,
     itens:      limpos,
     produtoIds: [...new Set(limpos.map(i => i.produtoId))],
@@ -97,6 +103,7 @@ function registrarMovimento(batch, tipo, itens, extra = {}) {
     dataLocal:  Date.now(),
     ...extra
   });
+  return ref.id;
 }
 
 // Itens de movimentação a partir de quantidades por loja: { orionth: 2, ... }
@@ -256,13 +263,6 @@ function listaAtiva() {
 function nomeListaAtiva() {
   const l = listaAtiva();
   return l ? l.nome : "Lista de Reposição";
-}
-
-// Referência do documento da lista ativa (null se não houver lista aberta)
-function refReposicao() {
-  return estado.listaAtivaId
-    ? doc(window.db, LISTAS_COLLECTION, estado.listaAtivaId)
-    : null;
 }
 
 // Copia os produtos da lista ativa para estado.reposicao / estado.ordemReposicao
@@ -889,6 +889,7 @@ async function mostrarProdutos() {
     // Inicia o listener das listas de reposição (uma única vez por sessão)
     iniciarListenerReposicao();
     iniciarListenerLocais();
+    conferirBaixasPendentes(); // sem await: espera a internet em segundo plano
 
     // Limpa das listas abertas qualquer produto que não existe mais.
     // (Produtos com estoque zerado continuam na lista de propósito.)
@@ -2148,6 +2149,32 @@ async function copiarParaClipboard(texto) {
 }
 
 // ── Finalizar reposição (descontar do estoque) ────────────────────
+// Explica por que o servidor recusou a baixa. É alert (e não toast) porque
+// a recusa pode chegar bem depois, quando a internet volta.
+async function avisarBaixaRecusada(listaId, nome) {
+  const snap = await getDocFromServer(doc(window.db, LISTAS_COLLECTION, listaId));
+  alert(mensagemBaixaRecusada(nome, snap.exists()));
+}
+
+// Baixas feitas antes de a página ser recarregada: quando tudo o que estava
+// guardado chegar ao servidor, confere se cada uma foi aceita. O registro no
+// histórico é gravado junto com o desconto; se ele não existe, nada foi descontado.
+async function conferirBaixasPendentes() {
+  const pendentes = lerBaixasPendentes(localStorage);
+  if (pendentes.length === 0) return;
+  try {
+    await waitForPendingWrites(window.db);
+    for (const { movId, listaId, nome } of pendentes) {
+      const mov = await getDocFromServer(doc(window.db, MOV_COLLECTION, movId));
+      if (!mov.exists()) await avisarBaixaRecusada(listaId, nome);
+      esquecerBaixaPendente(localStorage, movId);
+    }
+  } catch (err) {
+    // Fica anotado: confere de novo na próxima abertura do app
+    console.error("Erro ao conferir as baixas pendentes:", err);
+  }
+}
+
 async function finalizarReposicao() {
   const itens = Object.keys(estado.reposicao)
     .map(id => ({
@@ -2161,6 +2188,9 @@ async function finalizarReposicao() {
     showToast("Lista vazia", "⚠️");
     return;
   }
+
+  const listaId   = estado.listaAtivaId;
+  const nomeLista = nomeListaAtiva();
 
   // A lista toda sai da loja escolhida em "Descontar de"
   const lojaBaixa = lojaDaBaixa();
@@ -2189,6 +2219,7 @@ async function finalizarReposicao() {
   spinner.classList.add("ativo");
   texto.textContent = "Descontando...";
 
+  let movId = null;
   try {
     // Marca como ação local pra o listener não disparar o toast de "finalizada em outro dispositivo"
     estado.finalizandoLocal = true;
@@ -2203,18 +2234,28 @@ async function finalizarReposicao() {
       itensMov.push({ produtoId: id, nome: produto.nome, loja: lojaBaixa, delta: -desconto });
     });
     // Um registro só para a lista inteira
-    registrarMovimento(batch, "reposicao", itensMov, { lista: nomeListaAtiva() });
+    movId = registrarMovimento(batch, "reposicao", itensMov, { lista: nomeLista });
     // Apaga a lista no mesmo batch (atomicidade total).
     // O listener percebe que ela sumiu e passa para a próxima lista aberta.
-    batch.delete(refReposicao());
+    // Se outro aparelho já finalizou esta lista, o servidor recusa tudo.
+    fecharListaNoBatch(batch, doc(window.db, LISTAS_COLLECTION, listaId), { atualizadoEm: serverTimestamp() });
+    if (movId) anotarBaixaPendente(localStorage, { movId, listaId, nome: nomeLista });
     await batch.commit();
+    if (movId) esquecerBaixaPendente(localStorage, movId);
 
     fecharModal("modalReposicao");
     showToast(`${itens.length} produto(s) descontado(s) da ${nomeLoja(lojaBaixa)}!`, "✅");
   } catch (err) {
     estado.finalizandoLocal = false; // reseta a flag em caso de erro
-    showToast("Erro ao descontar do estoque", "❌");
     console.error(err);
+    if (movId) esquecerBaixaPendente(localStorage, movId);
+    try {
+      // "not-found": a lista (ou um produto dela) não existe mais no servidor
+      if (err.code !== "not-found") throw err;
+      await avisarBaixaRecusada(listaId, nomeLista);
+    } catch {
+      showToast("Erro ao descontar do estoque", "❌");
+    }
   } finally {
     btn.disabled = false;
     spinner.classList.remove("ativo");
