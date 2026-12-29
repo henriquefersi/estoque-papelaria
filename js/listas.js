@@ -9,6 +9,23 @@ export function fecharListaNoBatch(batch, refLista, dados) {
   batch.delete(refLista);
 }
 
+// ── Conta da baixa ───────────────────────────────────────────────
+// itens: [{ produtoId, nome, qtdLevar, temNaLoja }]
+// Cada um ganha "desconto" (nunca mais do que a loja tem). O que não deu para
+// descontar vai em "faltas": [{ produtoId, nome, qtd }].
+export function contaDaBaixa(itens) {
+  const comDesconto = itens.map(i => ({
+    ...i, desconto: Math.max(0, Math.min(i.qtdLevar, i.temNaLoja))
+  }));
+  return {
+    itens:  comDesconto,
+    faltas: comDesconto
+      .filter(i => i.desconto < i.qtdLevar)
+      .map(i => ({ produtoId: i.produtoId, nome: i.nome, qtd: i.qtdLevar - i.desconto })),
+    temOQueDescontar: comDesconto.some(i => i.desconto > 0)
+  };
+}
+
 // ── Baixas aguardando o servidor ─────────────────────────────────
 // Sem internet, a baixa fica guardada no aparelho e só é aceita ou recusada
 // quando a conexão volta. Se a página foi recarregada nesse meio tempo, ninguém

@@ -4,7 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  fecharListaNoBatch, lerBaixasPendentes, anotarBaixaPendente, esquecerBaixaPendente, mensagemBaixaRecusada
+  fecharListaNoBatch, lerBaixasPendentes, anotarBaixaPendente, esquecerBaixaPendente, mensagemBaixaRecusada,
+  contaDaBaixa
 } from "../js/listas.js";
 
 function batchDeMentira(banco) {
@@ -52,4 +53,23 @@ test("baixa pendente fica anotada até ser conferida", () => {
 test("a mensagem separa lista já finalizada de outros motivos", () => {
   assert.match(mensagemBaixaRecusada("Lista 1", false), /já foi finalizada em outro aparelho/);
   assert.doesNotMatch(mensagemBaixaRecusada("Lista 1", true), /já foi finalizada/);
+});
+
+test("a conta da baixa registra o que faltou", () => {
+  const conta = contaDaBaixa([
+    { produtoId: "a", nome: "Boneca", qtdLevar: 5, temNaLoja: 2 },
+    { produtoId: "b", nome: "Cola",   qtdLevar: 1, temNaLoja: 4 },
+    { produtoId: "c", nome: "Giz",    qtdLevar: 2, temNaLoja: -1 }
+  ]);
+  assert.deepEqual(conta.itens.map(i => i.desconto), [2, 1, 0]);
+  assert.deepEqual(conta.faltas, [
+    { produtoId: "a", nome: "Boneca", qtd: 3 },
+    { produtoId: "c", nome: "Giz",    qtd: 2 }
+  ]);
+  assert.equal(conta.temOQueDescontar, true);
+});
+
+test("lista sem nada em estoque não tem o que descontar", () => {
+  const conta = contaDaBaixa([{ produtoId: "a", nome: "Boneca", qtdLevar: 3, temNaLoja: 0 }]);
+  assert.equal(conta.temOQueDescontar, false);
 });

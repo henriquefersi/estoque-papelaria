@@ -34,7 +34,8 @@ import {
   comprimirImagem
 } from "./js/imagens.js";
 import {
-  fecharListaNoBatch, lerBaixasPendentes, anotarBaixaPendente, esquecerBaixaPendente, mensagemBaixaRecusada
+  fecharListaNoBatch, lerBaixasPendentes, anotarBaixaPendente, esquecerBaixaPendente, mensagemBaixaRecusada,
+  contaDaBaixa
 } from "./js/listas.js";
 import {
   esperarGravacao, mensagemGravacaoRecusada, AVISO_PENDENTE
@@ -105,11 +106,13 @@ function registrarMovimento(batch, tipo, itens, extra = {}) {
     if (tipo !== "exclusao" || itens.length === 0) return null;
     limpos = [{ ...itens[0], loja: null, delta: 0 }];
   }
+  // Produto que só teve falta na lista também aparece no histórico dele
+  const comFalta = (extra.faltas || []).map(f => f.produtoId);
   const ref = doc(collection(window.db, MOV_COLLECTION));
   batch.set(ref, {
     tipo,
     itens:      limpos,
-    produtoIds: [...new Set(limpos.map(i => i.produtoId))],
+    produtoIds: [...new Set([...limpos.map(i => i.produtoId), ...comFalta])],
     aparelho:   nomeAparelho(),
     data:       serverTimestamp(),
     dataLocal:  Date.now(),
@@ -2261,7 +2264,7 @@ async function tratarBaixaRecusada(err, movId, listaId, nome, tarde) {
 }
 
 async function finalizarReposicao() {
-  const itens = Object.keys(estado.reposicao)
+  const marcados = Object.keys(estado.reposicao)
     .map(id => ({
       id,
       qtdLevar: estado.reposicao[id],
@@ -2269,7 +2272,7 @@ async function finalizarReposicao() {
     }))
     .filter(item => item.produto);
 
-  if (itens.length === 0) {
+  if (marcados.length === 0) {
     showToast("Lista vazia", "⚠️");
     return;
   }
@@ -2279,10 +2282,21 @@ async function finalizarReposicao() {
 
   // A lista toda sai da loja escolhida em "Descontar de"
   const lojaBaixa = lojaDaBaixa();
-  itens.forEach(item => {
-    // Nunca desconta mais do que tem na loja (o que aparece na tela)
-    item.desconto = Math.max(0, Math.min(item.qtdLevar, qtdNaLoja(item.produto, lojaBaixa)));
-  });
+  // Nunca desconta mais do que tem na loja (o que aparece na tela)
+  const { itens, faltas, temOQueDescontar } = contaDaBaixa(marcados.map(item => ({
+    ...item,
+    produtoId: item.id,
+    nome:      item.produto.nome,
+    temNaLoja: qtdNaLoja(item.produto, lojaBaixa)
+  })));
+
+  if (!temOQueDescontar) {
+    alert(
+      `Nada desta lista tem estoque na ${nomeLoja(lojaBaixa)}.\n\n` +
+      `Troque a loja em "Descontar de" ou exclua a lista.`
+    );
+    return;
+  }
 
   // Monta mensagem de confirmação
   const resumo = itens.map(({ produto, qtdLevar, desconto }) => {
@@ -2305,6 +2319,7 @@ async function finalizarReposicao() {
   texto.textContent = "Descontando...";
 
   let movId = null;
+  const itensMov = [];
   try {
     // Marca como ação local pra o listener não disparar o toast de "finalizada em outro dispositivo"
     estado.finalizandoLocal = true;
@@ -2312,14 +2327,14 @@ async function finalizarReposicao() {
     // Faz tudo numa única operação atômica (batch): desconta estoque + limpa lista
     const batch = writeBatch(window.db);
     // Desconta da loja escolhida em "Descontar de"
-    const itensMov = [];
     itens.forEach(({ id, produto, desconto }) => {
       if (desconto <= 0) return;
       batch.update(doc(window.db, "produtos", id), camposDeltaQtd(produto, lojaBaixa, -desconto));
       itensMov.push({ produtoId: id, nome: produto.nome, loja: lojaBaixa, delta: -desconto });
     });
     // Um registro só para a lista inteira
-    movId = registrarMovimento(batch, "reposicao", itensMov, { lista: nomeLista });
+    movId = registrarMovimento(batch, "reposicao", itensMov,
+      faltas.length ? { lista: nomeLista, faltas } : { lista: nomeLista });
     // Apaga a lista no mesmo batch (atomicidade total).
     // O listener percebe que ela sumiu e passa para a próxima lista aberta.
     // Se outro aparelho já finalizou esta lista, o servidor recusa tudo.
@@ -2337,7 +2352,7 @@ async function finalizarReposicao() {
       estado.finalizandoLocal = false; // a lista já sumiu daqui
       showToast(AVISO_PENDENTE, "📴");
     } else {
-      showToast(`${itens.length} produto(s) descontado(s) da ${nomeLoja(lojaBaixa)}!`, "✅");
+      showToast(`${itensMov.length} produto(s) descontado(s) da ${nomeLoja(lojaBaixa)}!`, "✅");
     }
   } catch (err) {
     estado.finalizandoLocal = false; // reseta a flag em caso de erro
@@ -2604,13 +2619,17 @@ function renderizarHistorico(movs, produtoId = null) {
           <span class="mov-delta ${classe}">${i.delta ? sinal + i.delta : ""}</span>
         </div>`;
     }).join("");
+    // O que a lista pediu e não tinha na loja
+    const faltas = (m.faltas || []).filter(f => !produtoId || f.produtoId === produtoId).map(f =>
+      `<div class="mov-linha"><span>Faltou: ${escapeHtml(f.qtd)} de ${escapeHtml(f.nome)}</span></div>`
+    ).join("");
     const lista = m.lista ? ` · ${escapeHtml(m.lista)}` : "";
     return `<div class="mov-item">
         <div class="mov-topo">
           <span class="mov-tipo">${escapeHtml(TIPOS_MOV[m.tipo] || m.tipo)}${lista}</span>
           <span>${escapeHtml(formatarDataHora(m.ms))}</span>
         </div>
-        ${linhas}
+        ${linhas}${faltas}
         <div class="mov-topo"><span>📱 ${escapeHtml(m.aparelho || "")}</span></div>
       </div>`;
   }).join("");
