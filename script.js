@@ -574,8 +574,15 @@ function iniciarListenerLocais() {
   if (estado.listenerLocaisAtivo) return;
   estado.listenerLocaisAtivo = true;
 
-  onSnapshot(refLocais(), async (snap) => {
+  let locaisNaTela = null; // o que já foi desenhado (pra não redesenhar à toa)
+
+  // includeMetadataChanges: avisa também quando o servidor confirma que o
+  // documento não existe (senão a 1ª execução nunca criaria os locais)
+  onSnapshot(refLocais(), { includeMetadataChanges: true }, async (snap) => {
     if (!snap.exists()) {
+      // Só o cache disse que não existe: espera o servidor, senão os padrões
+      // apagariam os nomes que a equipe já mudou
+      if (snap.metadata.fromCache) return;
       // Primeira execução: grava os locais padrão
       try {
         await setDoc(refLocais(), {
@@ -589,6 +596,9 @@ function iniciarListenerLocais() {
     }
 
     const dados = snap.data() || {};
+    const texto = JSON.stringify(dados.locais || {});
+    if (texto === locaisNaTela) return; // só a metadata mudou
+    locaisNaTela = texto;
     ESTOQUES = dados.locais || {};
 
     // Redesenha tudo que depende dos locais
