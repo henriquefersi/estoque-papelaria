@@ -28,7 +28,7 @@ import {
   IMG_SEM_FOTO, ONERROR_SEM_FOTO, IMAGENS_COLLECTION, REPOS_COLLECTION, LISTAS_COLLECTION, MOV_COLLECTION, STORAGE_APARELHO, HISTORICO_LIMITE, LOJAS, LOJA_PADRAO, STORAGE_LOJA, STORAGE_LISTA, LOJA_BAIXA_PADRAO
 } from "./js/config.js";
 import {
-  qtdLojasDe, qtdNaLoja, qtdTotal, outrasLojasComEstoque, camposQuantidade, camposDeltaQtd, nomeLoja, limiteBaixo
+  qtdLojasDe, qtdNaLoja, qtdTotal, outrasLojasComEstoque, camposQuantidade, camposDeltaQtd, camposEdicaoQtd, nomeLoja, limiteBaixo
 } from "./js/estoque.js";
 import {
   comprimirImagem
@@ -1726,11 +1726,14 @@ window.salvarEdicao = async function () {
       // vazio = usa o padrão do app
       alertaMinimo: alerta === null ? deleteField() : alerta
     };
-    // Só regrava as quantidades se o usuário mudou alguma no modal.
-    // Assim, editar nome/foto não desfaz +/− feitos em outro aparelho.
+    // Só mexe nas quantidades que o usuário mudou no modal, e pela diferença.
+    // Assim, editar não desfaz +/− feitos em outro aparelho.
     const original = estado.editarQtdOriginal || {};
     const mudouQtd = LOJAS.some(l => (novasQtds[l.id] || 0) !== (original[l.id] || 0));
-    if (mudouQtd) Object.assign(dados, camposQuantidade(novasQtds));
+    if (mudouQtd) {
+      const produto = estado.todosProdutos.find(p => p.id === id);
+      Object.assign(dados, camposEdicaoQtd(produto, original, novasQtds));
+    }
     const itensMov = mudouQtd
       ? LOJAS.map(l => ({ produtoId: id, nome: novoNome, loja: l.id,
                           delta: (novasQtds[l.id] || 0) - (original[l.id] || 0) }))

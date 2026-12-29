@@ -56,6 +56,26 @@ export function camposDeltaQtd(produto, lojaId, delta) {
   return camposQuantidade(novo);
 }
 
+// Campos para gravar a edição das quantidades: soma só a DIFERENÇA das lojas
+// que a pessoa mudou (original = o que estava na tela quando ela abriu).
+// Assim a edição não desfaz o que outro aparelho mexeu nesse meio tempo.
+// Produto do formato antigo ainda grava tudo de uma vez, pra fazer a conversão.
+export function camposEdicaoQtd(produto, original, novas) {
+  if (!(produto && produto.qtdLojas && typeof produto.qtdLojas === "object")) {
+    return camposQuantidade(novas);
+  }
+  const campos = {};
+  let total = 0;
+  LOJAS.forEach(l => {
+    const delta = (novas[l.id] || 0) - (original[l.id] || 0);
+    if (delta === 0) return;
+    campos[`qtdLojas.${l.id}`] = increment(delta);
+    total += delta;
+  });
+  if (total !== 0) campos.quantidade = increment(total);
+  return campos;
+}
+
 // Nome de exibição da loja
 export function nomeLoja(lojaId) {
   const l = LOJAS.find(x => x.id === lojaId);
