@@ -37,6 +37,9 @@ import {
   fecharListaNoBatch, lerBaixasPendentes, anotarBaixaPendente, esquecerBaixaPendente, mensagemBaixaRecusada
 } from "./js/listas.js";
 import {
+  esperarGravacao, mensagemGravacaoRecusada, AVISO_PENDENTE
+} from "./js/gravacao.js";
+import {
   iniciarScannerGenerico, pararScannerGenerico
 } from "./js/scanner.js";
 import {
@@ -80,6 +83,15 @@ function nomeAparelho() {
   } catch {
     return "Aparelho";
   }
+}
+
+// Gravação que ficou pendente (sem internet) e depois o servidor recusou.
+// É alert (e não toast) porque pode chegar bem depois.
+function avisarRecusa(oQue) {
+  return (err) => {
+    console.error(err);
+    alert(mensagemGravacaoRecusada(oQue));
+  };
 }
 
 // Acrescenta um registro de movimentação no batch (grava junto com a
@@ -460,11 +472,12 @@ async function criarNovaLista(produtosIniciais = {}, ordemInicial = []) {
   showToast(`${nome} criada`, "🆕");
 
   try {
-    await setDoc(ref, {
+    const situacao = await esperarGravacao(setDoc(ref, {
       ...dados,
       criadoEm:     serverTimestamp(),
       atualizadoEm: serverTimestamp()
-    });
+    }), { aoRecusar: avisarRecusa(`a criação da "${nome}"`) });
+    if (situacao === "pendente") showToast(AVISO_PENDENTE, "📴");
     return ref.id;
   } catch (err) {
     // Desfaz
@@ -607,11 +620,12 @@ async function adicionarLocalEstoque(nome) {
 
   const numero = String(proximoNumeroEstoque());
   try {
-    await setDoc(refLocais(), {
+    const situacao = await esperarGravacao(setDoc(refLocais(), {
       locais: { [numero]: limpo },
       atualizadoEm: serverTimestamp()
-    }, { merge: true });
-    showToast(`Local "${numero} · ${limpo}" criado`, "✅");
+    }, { merge: true }), { aoRecusar: avisarRecusa(`o local "${numero} · ${limpo}"`) });
+    if (situacao === "pendente") showToast(AVISO_PENDENTE, "📴");
+    else showToast(`Local "${numero} · ${limpo}" criado`, "✅");
     return true;
   } catch (err) {
     showToast("Erro ao criar local", "❌");
@@ -638,11 +652,12 @@ async function renomearLocalEstoque(codigo, novoNome) {
   }
 
   try {
-    await setDoc(refLocais(), {
+    const situacao = await esperarGravacao(setDoc(refLocais(), {
       locais: { [String(codigo)]: limpo },
       atualizadoEm: serverTimestamp()
-    }, { merge: true });
-    showToast(`Renomeado para "${limpo}"`, "✅");
+    }, { merge: true }), { aoRecusar: avisarRecusa(`o novo nome "${limpo}" do local ${codigo}`) });
+    if (situacao === "pendente") showToast(AVISO_PENDENTE, "📴");
+    else showToast(`Renomeado para "${limpo}"`, "✅");
     return true;
   } catch (err) {
     showToast("Erro ao renomear", "❌");
@@ -668,16 +683,17 @@ async function excluirLocalEstoque(codigo) {
   if (!confirm(`Excluir o local "${codigo} · ${nome}"?`)) return false;
 
   try {
-    await setDoc(refLocais(), {
+    const situacao = await esperarGravacao(setDoc(refLocais(), {
       locais: { [String(codigo)]: deleteField() },
       atualizadoEm: serverTimestamp()
-    }, { merge: true });
+    }, { merge: true }), { aoRecusar: avisarRecusa(`a exclusão do local "${nome}"`) });
 
     // Se o filtro ativo era esse local, volta pra "Todos"
     if (estado.filtroEstoque === String(codigo)) {
       estado.filtroEstoque = "";
     }
-    showToast(`Local "${nome}" excluído`, "🗑️");
+    if (situacao === "pendente") showToast(AVISO_PENDENTE, "📴");
+    else showToast(`Local "${nome}" excluído`, "🗑️");
     return true;
   } catch (err) {
     showToast("Erro ao excluir local", "❌");
@@ -1415,16 +1431,22 @@ window.adicionarProduto = async function () {
       estoque: estoqueLocal || ""
     });
     registrarMovimento(batchNovo, "criacao", itensDeQtds(ref.id, nome, qtdInicial));
-    await batchNovo.commit();
+    let situacao = await esperarGravacao(batchNovo.commit(),
+      { aoRecusar: avisarRecusa(`o cadastro de "${nome}"`) });
 
     // A foto em tamanho grande vai pra coleção separada, com o mesmo id.
     // Se falhar, o produto continua cadastrado — só fica sem a foto ampliada.
     if (estado.imagemFull) {
       try {
-        await setDoc(doc(window.db, IMAGENS_COLLECTION, ref.id), {
+        const foto = await esperarGravacao(setDoc(doc(window.db, IMAGENS_COLLECTION, ref.id), {
           imagem: estado.imagemFull,
           atualizadoEm: serverTimestamp()
+        }), {
+          // o produto já ficou pendente: não espera outra vez
+          ms: situacao === "pendente" ? 0 : 4000,
+          aoRecusar: avisarRecusa(`a foto grande de "${nome}"`)
         });
+        if (foto === "pendente") situacao = "pendente";
       } catch (e) {
         console.error("Erro ao salvar a foto ampliada:", e);
         showToast("Produto salvo, mas a foto grande falhou", "⚠️");
@@ -1437,7 +1459,9 @@ window.adicionarProduto = async function () {
     document.getElementById("estoqueProduto").value      = "";
     pararScannerGenerico(estado.scannerAdd, "scannerAreaAdd", "btnScanAdd");
     resetUpload();
-    if (dupCodigo) {
+    if (situacao === "pendente") {
+      showToast(AVISO_PENDENTE, "📴");
+    } else if (dupCodigo) {
       showToast(`"${nome}" adicionado (mesmo código de "${dupCodigo.nome}")`, "ℹ️");
     } else {
       showToast(`"${nome}" adicionado ao estoque!`);
@@ -1453,11 +1477,12 @@ window.adicionarProduto = async function () {
 };
 
 // ── Quantidade (sempre na loja selecionada) ──────────────────────
-async function alterarQtdLoja(produto, lojaId, delta, tipo = "ajuste") {
+// Monta a gravação e devolve a promessa do servidor (quem chama decide esperar)
+function alterarQtdLoja(produto, lojaId, delta, tipo = "ajuste") {
   const batch = writeBatch(window.db);
   batch.update(doc(window.db, "produtos", produto.id), camposDeltaQtd(produto, lojaId, delta));
   registrarMovimento(batch, tipo, [{ produtoId: produto.id, nome: produto.nome, loja: lojaId, delta }]);
-  await batch.commit();
+  return batch.commit();
 }
 
 // +/− não esperam o servidor: o listener mostra a mudança na hora
@@ -1506,6 +1531,9 @@ window.fecharModalRemoverQtd = function () {
 };
 
 async function confirmarAjusteQtd(tipo) {
+  // Já tem um ajuste esperando o servidor: Enter ou o outro botão não repetem
+  if (document.getElementById("btnAjusteAdd").disabled || document.getElementById("btnAjusteRem").disabled) return;
+
   const qtd = parseInt(document.getElementById("inputRemoverQtd").value);
 
   if (isNaN(qtd) || qtd < 1) {
@@ -1527,13 +1555,18 @@ async function confirmarAjusteQtd(tipo) {
   spinner.classList.add("ativo");
   texto.textContent = isAdd ? "Adicionando..." : "Removendo...";
 
+  const { produto, nome, loja } = estado.produtoAtual;
   try {
-    await alterarQtdLoja(estado.produtoAtual.produto, estado.produtoAtual.loja, isAdd ? qtd : -qtd, "ajuste");
+    const situacao = await esperarGravacao(
+      alterarQtdLoja(produto, loja, isAdd ? qtd : -qtd, "ajuste"),
+      { aoRecusar: avisarRecusa(`o ajuste de ${isAdd ? "+" : "−"}${qtd} em "${nome}" (${nomeLoja(loja)})`) }
+    );
     fecharModal("modalRemoverQtd");
-    showToast(
+    if (situacao === "pendente") showToast(AVISO_PENDENTE, "📴");
+    else showToast(
       isAdd
-        ? `+${qtd} em "${estado.produtoAtual.nome}" (${nomeLoja(estado.produtoAtual.loja)})`
-        : `−${qtd} de "${estado.produtoAtual.nome}" (${nomeLoja(estado.produtoAtual.loja)})`
+        ? `+${qtd} em "${nome}" (${nomeLoja(loja)})`
+        : `−${qtd} de "${nome}" (${nomeLoja(loja)})`
     );
   } catch (err) {
     showToast("Erro ao atualizar", "❌");
@@ -1562,6 +1595,7 @@ async function transferirEntreLojas() {
   }
 
   const btn     = document.getElementById("btnTransferir");
+  if (btn.disabled) return;
   const spinner = document.getElementById("spinnerTransferir");
   const texto   = document.getElementById("textoTransferir");
   btn.disabled = true;
@@ -1588,10 +1622,13 @@ async function transferirEntreLojas() {
       { produtoId: prod.id, nome: prod.nome, loja: de,   delta: -qtd },
       { produtoId: prod.id, nome: prod.nome, loja: para, delta:  qtd }
     ], { de, para });
-    await batch.commit();
+    const situacao = await esperarGravacao(batch.commit(), {
+      aoRecusar: avisarRecusa(`a transferência de ${qtd} "${prod.nome}" de ${nomeLoja(de)} para ${nomeLoja(para)}`)
+    });
 
     fecharModal("modalRemoverQtd");
-    showToast(`${qtd} de "${prod.nome}": ${nomeLoja(de)} → ${nomeLoja(para)}`, "🔁");
+    if (situacao === "pendente") showToast(AVISO_PENDENTE, "📴");
+    else showToast(`${qtd} de "${prod.nome}": ${nomeLoja(de)} → ${nomeLoja(para)}`, "🔁");
   } catch (err) {
     showToast("Erro ao transferir", "❌");
     console.error(err);
@@ -1711,6 +1748,7 @@ window.salvarEdicao = async function () {
   }
 
   const btn     = document.querySelector("#modalEditar .btn-modal-confirm");
+  if (btn.disabled) return; // Enter de novo não grava a diferença duas vezes
   const spinner = document.getElementById("spinnerEditar");
   const texto   = document.getElementById("textoSalvar");
 
@@ -1750,16 +1788,26 @@ window.salvarEdicao = async function () {
     const batchEdit = writeBatch(window.db);
     batchEdit.update(doc(window.db, "produtos", id), dados);
     registrarMovimento(batchEdit, "edicao", itensMov);
-    await batchEdit.commit();
+    let situacao = await esperarGravacao(batchEdit.commit(),
+      { aoRecusar: avisarRecusa(`a edição de "${novoNome}"`) });
+    // se o produto já ficou pendente, a foto não espera outra vez
+    const prazoFoto = situacao === "pendente" ? 0 : 4000;
 
     // Foto grande na coleção separada (mesmo id do produto)
     if (foto.alterada) {
       try {
-        await setDoc(doc(window.db, IMAGENS_COLLECTION, id), {
+        estado.cacheImagens[id] = foto.full;
+        const envio = await esperarGravacao(setDoc(doc(window.db, IMAGENS_COLLECTION, id), {
           imagem: foto.full,
           atualizadoEm: serverTimestamp()
+        }), {
+          ms: prazoFoto,
+          aoRecusar: (err) => {
+            delete estado.cacheImagens[id];
+            avisarRecusa(`a foto grande de "${novoNome}"`)(err);
+          }
         });
-        estado.cacheImagens[id] = foto.full;
+        if (envio === "pendente") situacao = "pendente";
       } catch (e) {
         delete estado.cacheImagens[id];
         console.error("Erro ao salvar a foto ampliada:", e);
@@ -1767,7 +1815,9 @@ window.salvarEdicao = async function () {
       }
     } else if (foto.remover) {
       try {
-        await deleteDoc(doc(window.db, IMAGENS_COLLECTION, id));
+        const envio = await esperarGravacao(deleteDoc(doc(window.db, IMAGENS_COLLECTION, id)),
+          { ms: prazoFoto, aoRecusar: avisarRecusa(`a remoção da foto grande de "${novoNome}"`) });
+        if (envio === "pendente") situacao = "pendente";
       } catch (e) {
         console.error("Erro ao apagar a foto ampliada:", e);
       }
@@ -1775,7 +1825,8 @@ window.salvarEdicao = async function () {
     }
 
     fecharModal("modalEditar");
-    showToast(`"${novoNome}" atualizado!`);
+    if (situacao === "pendente") showToast(AVISO_PENDENTE, "📴");
+    else showToast(`"${novoNome}" atualizado!`);
   } catch (err) {
     showToast("Erro ao salvar", "❌");
     console.error(err);
@@ -1846,28 +1897,11 @@ async function remover(id, nome) {
     const batchDel = writeBatch(window.db);
     batchDel.delete(doc(window.db, "produtos", id));
     if (produto) registrarMovimento(batchDel, "exclusao", itensDeQtds(id, nome, qtdLojasDe(produto), -1));
-    await batchDel.commit();
+    const situacao = await esperarGravacao(batchDel.commit(),
+      { aoRecusar: avisarRecusa(`a exclusão de "${nome}"`) });
 
-    // Apaga também a foto grande da coleção separada (senão fica lixo no banco)
-    try {
-      await deleteDoc(doc(window.db, IMAGENS_COLLECTION, id));
-    } catch (e) {
-      console.error("Erro ao apagar a foto ampliada:", e);
-    }
-    delete estado.cacheImagens[id];
-
-    // Remove o produto de TODAS as listas abertas, de todas as lojas
-    // (senão ficaria um item fantasma em outra lista)
-    try {
-      const listasSnap = await getDocs(collection(window.db, LISTAS_COLLECTION));
-      for (const d of listasSnap.docs) {
-        const prods = d.data().produtos || {};
-        if (prods[id] === undefined) continue;
-        try {
-          await removerItemReposicao(id, d.id);
-        } catch (e) { console.error(`Erro ao limpar produto da lista ${d.id}:`, e); }
-      }
-    } catch (e) { console.error("Erro ao buscar listas de reposição:", e); }
+    // Sem await: sem internet estas gravações também ficam pendentes
+    limparRestosDoProduto(id);
 
     // Atualiza o estado local da loja ativa
     if (estado.reposicao[id] !== undefined) {
@@ -1875,12 +1909,31 @@ async function remover(id, nome) {
       estado.ordemReposicao = estado.ordemReposicao.filter(x => x !== id);
     }
 
-    showToast(`"${nome}" removido`, "🗑️");
+    if (situacao === "pendente") showToast(AVISO_PENDENTE, "📴");
+    else showToast(`"${nome}" removido`, "🗑️");
     hideLoading();
   } catch (err) {
     showToast("Erro ao remover", "❌");
     hideLoading();
   }
+}
+
+// Depois de excluir um produto: apaga a foto grande (senão fica lixo no banco)
+// e tira o produto de TODAS as listas abertas, de todas as lojas
+// (senão ficaria um item fantasma em outra lista)
+async function limparRestosDoProduto(id) {
+  delete estado.cacheImagens[id];
+  deleteDoc(doc(window.db, IMAGENS_COLLECTION, id))
+    .catch(e => console.error("Erro ao apagar a foto ampliada:", e));
+  try {
+    const listasSnap = await getDocs(collection(window.db, LISTAS_COLLECTION));
+    for (const d of listasSnap.docs) {
+      const prods = d.data().produtos || {};
+      if (prods[id] === undefined) continue;
+      removerItemReposicao(id, d.id)
+        .catch(e => console.error(`Erro ao limpar produto da lista ${d.id}:`, e));
+    }
+  } catch (e) { console.error("Erro ao buscar listas de reposição:", e); }
 }
 
 // ── Modal de Reposição ────────────────────────────────────────────
@@ -2183,6 +2236,20 @@ async function conferirBaixasPendentes() {
   }
 }
 
+// Baixa recusada, na hora ou depois (quando a internet volta)
+async function tratarBaixaRecusada(err, movId, listaId, nome, tarde) {
+  console.error(err);
+  if (movId) esquecerBaixaPendente(localStorage, movId);
+  try {
+    // "not-found": a lista (ou um produto dela) não existe mais no servidor
+    if (err.code !== "not-found") throw err;
+    await avisarBaixaRecusada(listaId, nome);
+  } catch {
+    if (tarde) alert(mensagemGravacaoRecusada(`a baixa da lista "${nome}"`));
+    else showToast("Erro ao descontar do estoque", "❌");
+  }
+}
+
 async function finalizarReposicao() {
   const itens = Object.keys(estado.reposicao)
     .map(id => ({
@@ -2248,22 +2315,23 @@ async function finalizarReposicao() {
     // Se outro aparelho já finalizou esta lista, o servidor recusa tudo.
     fecharListaNoBatch(batch, doc(window.db, LISTAS_COLLECTION, listaId), { atualizadoEm: serverTimestamp() });
     if (movId) anotarBaixaPendente(localStorage, { movId, listaId, nome: nomeLista });
-    await batch.commit();
-    if (movId) esquecerBaixaPendente(localStorage, movId);
+    const envio = batch.commit();
+    // A anotação só sai quando o servidor responder de verdade (não no "pendente")
+    if (movId) envio.then(() => esquecerBaixaPendente(localStorage, movId), () => {});
+    const situacao = await esperarGravacao(envio, {
+      aoRecusar: (err) => tratarBaixaRecusada(err, movId, listaId, nomeLista, true)
+    });
 
     fecharModal("modalReposicao");
-    showToast(`${itens.length} produto(s) descontado(s) da ${nomeLoja(lojaBaixa)}!`, "✅");
+    if (situacao === "pendente") {
+      estado.finalizandoLocal = false; // a lista já sumiu daqui
+      showToast(AVISO_PENDENTE, "📴");
+    } else {
+      showToast(`${itens.length} produto(s) descontado(s) da ${nomeLoja(lojaBaixa)}!`, "✅");
+    }
   } catch (err) {
     estado.finalizandoLocal = false; // reseta a flag em caso de erro
-    console.error(err);
-    if (movId) esquecerBaixaPendente(localStorage, movId);
-    try {
-      // "not-found": a lista (ou um produto dela) não existe mais no servidor
-      if (err.code !== "not-found") throw err;
-      await avisarBaixaRecusada(listaId, nomeLista);
-    } catch {
-      showToast("Erro ao descontar do estoque", "❌");
-    }
+    await tratarBaixaRecusada(err, movId, listaId, nomeLista, false);
   } finally {
     btn.disabled = false;
     spinner.classList.remove("ativo");
